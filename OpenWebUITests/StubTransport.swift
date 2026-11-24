@@ -80,6 +80,10 @@ final class StubTransport: URLProtocol {
     /// Every body sent to `path`, in order — `sentBodies` keeps only the last.
     nonisolated(unsafe) private(set) static var allBodies: [String: [Data]] = [:]
 
+    /// Called for every request, on the loading thread, after it is recorded and
+    /// before it is answered — the kit's copy has the same hook.
+    nonisolated(unsafe) static var onRequest: ((URLRequest) -> Void)?
+
     static func routeSequence(_ path: String, _ replies: [Reply]) {
         lock.lock(); defer { lock.unlock() }
         queued[path] = replies
@@ -87,7 +91,7 @@ final class StubTransport: URLProtocol {
 
     static func reset() {
         lock.lock(); defer { lock.unlock() }
-        routes = [:]; seen = []; sentBodies = [:]; sentHeaders = [:]; sentTimeouts = [:]; queued = [:]; allBodies = [:]
+        routes = [:]; seen = []; sentBodies = [:]; sentHeaders = [:]; sentTimeouts = [:]; queued = [:]; allBodies = [:]; onRequest = nil
     }
 
     static func requested(_ path: String) -> Bool {
@@ -123,7 +127,9 @@ final class StubTransport: URLProtocol {
         } else {
             reply = Self.routes[path]
         }
+        let observer = Self.onRequest
         Self.lock.unlock()
+        observer?(request)
 
         guard let reply else {
             client?.urlProtocol(self, didFailWithError: URLError(

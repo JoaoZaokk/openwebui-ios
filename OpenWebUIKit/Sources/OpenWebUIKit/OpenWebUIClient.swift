@@ -56,6 +56,16 @@ public final class OpenWebUIClient: @unchecked Sendable {
     public let session: URLSession
     /// Session for long transfers (SSE streams, generation, uploads) — no 30s resource cap.
     public let longSession: URLSession
+    /// Pictures already fetched (`fetchImage`), by URL, for as long as the session
+    /// they were fetched with. Neither session uses the HTTP cache — JSON must
+    /// never come back stale — and the image views kept the bytes only in their
+    /// own state, so every redraw of a bubble fetched its picture again.
+    /// Emptied with the session (`clearSessionLocked`). NSCache is thread-safe.
+    let imageCache: NSCache<NSString, NSData> = {
+        let c = NSCache<NSString, NSData>()
+        c.totalCostLimit = 48 * 1024 * 1024
+        return c
+    }()
 
     /// - Parameter protocolClasses: the transport. `nil` — the default, and the
     ///   only thing the app itself ever passes — is Foundation's own chain. A test
@@ -246,6 +256,8 @@ public final class OpenWebUIClient: @unchecked Sendable {
         sessionGeneration &+= 1
         refreshTask?.cancel()
         refreshTask = nil
+        // What one account fetched is not shown to the next.
+        imageCache.removeAllObjects()
     }
 
     /// Takes on a session that has no refresh token — the JWT a password, LDAP,

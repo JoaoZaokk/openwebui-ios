@@ -37,6 +37,19 @@ final class ChatStore: ObservableObject {
 
     private let client: OpenWebUIClient
     let cache: ServerChatCache
+    /// The clock `appeared()` reads; a test moves it.
+    var now: () -> Date = Date.init
+
+    private var freshness = Freshness()
+
+    /// The list's `.task`, which SwiftUI restarts on every return to the list —
+    /// from a chat, from another tab. Inside `Freshness.maxAge` of the last
+    /// answer it asks nothing; `load()` (pull to refresh, a save) always asks.
+    func appeared() async {
+        guard !freshness.isFresh(at: now()) else { return }
+        await load()
+    }
+
     init(client: OpenWebUIClient, cache: ServerChatCache) {
         self.client = client
         self.cache = cache
@@ -73,6 +86,7 @@ final class ChatStore: ObservableObject {
             offline = false
             error = nil
             loaded = true
+            freshness.answered(at: now())
             await refreshSearch()
             await loadFolders()
         } catch is CancellationError {

@@ -14,6 +14,17 @@ final class NotesStore: ObservableObject {
 
     private let client: OpenWebUIClient
     init(client: OpenWebUIClient) { self.client = client }
+    /// The clock `appeared()` reads; a test moves it.
+    var now: () -> Date = Date.init
+
+    private var freshness = Freshness()
+
+    /// The tab's `.task`, restarted by SwiftUI every time the tab is shown: free
+    /// inside `Freshness.maxAge` of the last answer. `load()` always asks.
+    func appeared() async {
+        guard !freshness.isFresh(at: now()) else { return }
+        await load()
+    }
 
     func load() async {
         loading = true
@@ -22,6 +33,7 @@ final class NotesStore: ObservableObject {
             notes = try await client.notes().sorted { ($0.updatedAt ?? 0) > ($1.updatedAt ?? 0) }
             error = nil
             loaded = true
+            freshness.answered(at: now())
         } catch is CancellationError {
         } catch {
             self.error = OWFailure.msg(error)
@@ -85,7 +97,7 @@ struct NotesView: View {
                 }
             }
             .task {
-                await store.load()
+                await store.appeared()
                 #if DEBUG
                 if let id = ScreenshotRoute.value("note"), ScreenshotRoute.once("note"),
                    let note = store.notes.first(where: { $0.id == id }) {

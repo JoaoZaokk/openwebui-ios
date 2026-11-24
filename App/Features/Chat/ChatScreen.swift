@@ -137,10 +137,7 @@ struct ChatScreen: View {
         // automatically when the view goes away.
         .task(id: vm.chatID) {
             guard vm.chatID != nil else { return }
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(15))
-                await vm.refreshRemote()
-            }
+            await vm.pollRemote()
         }
         .fullScreenCover(isPresented: $showVoice) {
             VoiceView(app: app, seed: VoiceSeed(chatID: vm.chatID, messages: vm.messages, model: vm.selectedModel))

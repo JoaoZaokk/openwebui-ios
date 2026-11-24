@@ -272,6 +272,7 @@ final class ChatViewModel: ObservableObject {
             defer { self.isLoadingHistory = false; self.historyTask = nil }
             do {
                 let chat = try await self.client.chat(id)
+                self.noteRemote(chat)
                 self.adopt(chat)
                 if let m = chat.models.first { self.selectedModel = m }
                 self.cache?.cacheChat(chat)   // keep the offline copy fresh
@@ -326,13 +327,58 @@ final class ChatViewModel: ObservableObject {
         if !chat.title.isEmpty, chat.title != title { title = chat.title }
     }
 
+    /// The loop the chat screen runs while it is on screen. `sleep` is the clock;
+    /// a test passes one that only moves when it is called.
+    ///
+    /// Each look downloads the whole chat — there is no cheaper "changed since"
+    /// on the server — and it ran every 15 s for as long as the chat stayed open:
+    /// 40 full copies in ten idle minutes (1.17 measurement). The pace now
+    /// doubles each time nothing changed, up to `RemotePace.slowest`, and drops
+    /// back to 15 s as soon as something did — a reply streaming in on the web
+    /// keeps it quick until it is done.
+    func pollRemote(sleep: (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }) async {
+        var pace = RemotePace()
+        while !Task.isCancelled {
+            do { try await sleep(pace.interval) } catch { return }
+            pace.record(changed: await refreshRemote())
+        }
+    }
+
+    /// What the last copy of the chat from the server looked like, to tell a
+    /// refresh that brought something from one that did not.
+    private var remoteSignature: Int?
+
     /// Silent periodic refresh while the chat is on screen, so replies generated
-    /// on the web UI show up without leaving the conversation.
-    func refreshRemote() async {
-        guard let id = chatID, !isStreaming, !isPersisting, historyTask == nil else { return }
-        guard let chat = try? await client.chat(id) else { return }
-        guard !isStreaming, !isPersisting else { return }   // state may have changed mid-await
+    /// on the web UI show up without leaving the conversation. Returns whether
+    /// the server's copy changed since the last one seen.
+    @discardableResult
+    func refreshRemote() async -> Bool {
+        guard let id = chatID, !isStreaming, !isPersisting, historyTask == nil else { return false }
+        guard let chat = try? await client.chat(id) else { return false }
+        guard !isStreaming, !isPersisting else { return false }   // state may have changed mid-await
+        let changed = noteRemote(chat)
         adopt(chat)
+        return changed
+    }
+
+    /// Records the server's copy; true when an earlier one was seen and differs.
+    @discardableResult
+    private func noteRemote(_ chat: OWChat) -> Bool {
+        var h = Hasher()
+        h.combine(chat.title)
+        h.combine(chat.currentId)
+        // By id: the nodes come out of a dictionary, in no fixed order, and the
+        // same chat must sign the same twice.
+        let nodes = chat.allMessages.isEmpty ? chat.messages : chat.allMessages
+        for m in nodes.sorted(by: { $0.id < $1.id }) {
+            h.combine(m.id)
+            h.combine(m.content)
+            h.combine(m.reasoning)
+            h.combine(m.followUps)
+        }
+        let signature = h.finalize()
+        defer { remoteSignature = signature }
+        return remoteSignature.map { $0 != signature } ?? false
     }
 
     // MARK: - Sending

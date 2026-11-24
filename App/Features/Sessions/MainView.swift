@@ -149,7 +149,7 @@ struct ChatListView: View {
                 }
             }
             .task {
-                await store.load()
+                await store.appeared()
                 #if DEBUG
                 openScreenshotRoute()
                 #endif

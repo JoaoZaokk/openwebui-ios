@@ -13,6 +13,18 @@ final class WorkspaceStore: ObservableObject {
 
     private let client: OpenWebUIClient
     init(client: OpenWebUIClient) { self.client = client }
+    /// The clock `appeared()` reads; a test moves it.
+    var now: () -> Date = Date.init
+
+    private var freshness = Freshness()
+
+    /// The tab's `.task`, restarted by SwiftUI every time the tab is shown: free
+    /// inside `Freshness.maxAge` of an answer with nothing missing. `load()`
+    /// (pull to refresh) always asks.
+    func appeared() async {
+        guard !freshness.isFresh(at: now()) else { return }
+        await load()
+    }
 
     func load() async {
         loading = true
@@ -25,6 +37,7 @@ final class WorkspaceStore: ObservableObject {
         prompts = await keep(prompts) { try await self.client.prompts() }
         tools = await keep(tools) { try await self.client.tools() }
         functions = await keep(functions) { try await self.client.functions() }
+        if error == nil { freshness.answered(at: now()) }
     }
 
     /// Runs one section's fetch, keeping what is already on screen if it fails and
@@ -88,7 +101,7 @@ struct WorkspaceView: View {
             .errorBanner(store.error) { store.error = nil }
             .navigationTitle("Workspace")
             .navigationBarTitleDisplayMode(.inline)
-            .task { await store.load() }
+            .task { await store.appeared() }
             .refreshable { await store.load() }
         }
         .tint(theme.accent)

@@ -53,6 +53,9 @@ extension OpenWebUIClient {
     public func fetchImage(path: String) async throws -> Data {
         if path.hasPrefix("data:") { throw OWError.decoding("data URL") }
         let url = fileReferenceURL(path)
+        let key = url.absoluteString as NSString
+        if let kept = imageCache.object(forKey: key) { return kept as Data }
+        let generation = authLock.withLock { sessionGeneration }
         var req = URLRequest(url: url)
         // Only our own server gets the session. A URL in a message is server- or
         // model-supplied and can point anywhere.
@@ -72,6 +75,13 @@ extension OpenWebUIClient {
         }
         if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             throw OWError.http(http.statusCode, Self.detail(from: data))
+        }
+        // Only a picture is kept: a 200 that is a login page or JSON must be asked
+        // again on retry, not served from here forever. And only for the session
+        // that fetched it — one that ended mid-fetch is not the one asking next.
+        if resp.mimeType?.lowercased().hasPrefix("image/") == true,
+           authLock.withLock({ sessionGeneration }) == generation {
+            imageCache.setObject(data as NSData, forKey: key, cost: data.count)
         }
         return data
     }
