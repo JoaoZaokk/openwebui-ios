@@ -291,12 +291,42 @@ final class ChatStore: ObservableObject {
 
     /// Returns the public share URL for the iOS share sheet.
     func shareLink(_ chat: OWChatSummary) async -> URL? {
-        do { return try await client.shareChat(chat.id) } catch { report(error); return nil }
+        do {
+            let url = try await client.shareChat(chat.id)
+            setShared(chat.id, true)
+            return url
+        } catch { report(error); return nil }
     }
 
     /// Revokes the public share link (best-effort — a not-shared chat is a no-op).
     func unshare(_ chat: OWChatSummary) async {
-        do { try await client.unshareChat(chat.id) } catch { report(error) }
+        do { try await client.unshareChat(chat.id); setShared(chat.id, false) } catch { report(error) }
+    }
+
+    /// Chats this app shared, per server and account. The server's chat list
+    /// says nothing about sharing, and "Parar de compartilhar" sat on every
+    /// chat, shared or not (UX review, 2026-12-08); it shows on these only.
+    @Published private(set) var sharedIDs: Set<String> = []
+    // Per server: chat ids are UUIDs, so two accounts never share one.
+    private var sharedKey: String { "chats.shared.\(client.config.baseURL.absoluteString)" }
+
+    /// Read while the list draws, so it must never publish: the set is read
+    /// from UserDefaults once, into a plain cache, and only `setShared` writes
+    /// the published copy. Reloading into `sharedIDs` whenever it was empty —
+    /// always, on an account that shares nothing — redrew the list from inside
+    /// its own body, forever (main thread at 100 %, 2026-12-08).
+    func isShared(_ chat: OWChatSummary) -> Bool {
+        if sharedCache == nil { sharedCache = Set(UserDefaults.standard.stringArray(forKey: sharedKey) ?? []) }
+        return (sharedCache ?? []).contains(chat.id)
+    }
+    private var sharedCache: Set<String>?
+
+    private func setShared(_ id: String, _ on: Bool) {
+        var ids = Set(UserDefaults.standard.stringArray(forKey: sharedKey) ?? [])
+        if on { ids.insert(id) } else { ids.remove(id) }
+        UserDefaults.standard.set(ids.sorted(), forKey: sharedKey)
+        sharedCache = ids
+        sharedIDs = ids
     }
 
     /// Exports the chat JSON to a temp file and returns its URL (for "download").

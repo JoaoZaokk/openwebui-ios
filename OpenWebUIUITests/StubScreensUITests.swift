@@ -224,7 +224,7 @@ final class StubScreensUITests: XCTestCase {
         let voice = app.buttons["Conversa por voz"]
         XCTAssertTrue(voice.waitForExistence(timeout: 30))
         voice.tap()
-        XCTAssertTrue(app.buttons["Iniciar conversa"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Iniciar conversa por voz"].waitForExistence(timeout: 10))
 
         let raw = app.staticTexts.matching(NSPredicate(format: "label CONTAINS '###' OR label CONTAINS '**'"))
         XCTAssertEqual(raw.count, 0, "markdown shown as typed: \(raw.count > 0 ? raw.firstMatch.label : "")")
@@ -256,7 +256,7 @@ final class StubScreensUITests: XCTestCase {
         let before = try? searchesTheStubSaw().count
         // The Voz tab: a new conversation, nothing else on screen to match.
         let app = try launch("voicetab", ["-voiceSay", Self.flamengo, "-voice.bargein.enabled", "NO"])
-        let start = app.buttons["Iniciar conversa"]
+        let start = app.buttons["Iniciar conversa por voz"]
         XCTAssertTrue(start.waitForExistence(timeout: 30))
         start.tap()
 

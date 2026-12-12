@@ -95,11 +95,9 @@ struct MFAChallengeView: View {
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 14)
-            .background(theme.accent, in: RoundedRectangle(cornerRadius: Radius.control))
-            .foregroundStyle(theme.onAccent)
+            .primaryFill(theme, enabled: canSubmit)
         }
         .disabled(!canSubmit)
-        .opacity(canSubmit ? 1 : 0.6)
         .accessibilityIdentifier("mfa.submit")
 
         Button(usingRecovery ? L("Usar o código do autenticador") : L("Usar um código de recuperação")) {
@@ -139,7 +137,7 @@ struct MFAChallengeView: View {
                 Text("Continuar no navegador").font(.ody(.headline))
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 14)
-                    .background(theme.accent, in: RoundedRectangle(cornerRadius: Radius.control))
+                    .background(theme.accentFill, in: RoundedRectangle(cornerRadius: Radius.control))
                     .foregroundStyle(theme.onAccent)
             }
             .accessibilityIdentifier("mfa.continueInBrowser")

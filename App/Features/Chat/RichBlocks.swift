@@ -20,15 +20,22 @@ enum RichBlock: Equatable {
 
     /// Page for a diagram or a picture, in the theme's colours. Reports its
     /// height (and a Mermaid parse failure) back to the app.
+    ///
+    /// The page is drawn by itself, from code the model wrote. Only the app's
+    /// own scripts run — each carries this page's nonce, and the policy allows
+    /// nothing else: a `<script>` or an `onload` in the model's svg is inert,
+    /// and nothing is fetched, the LAN over plain HTTP included (review G13,
+    /// 2026-12-07).
     static func page(_ kind: RichBlock, code: String, theme: Theme) -> String {
         let fg = theme.isDark ? "#ececec" : "#1f1f1f"
+        let nonce = UUID().uuidString.replacingOccurrences(of: "-", with: "")
         let body: String
         switch kind {
         case .mermaid:
             body = """
             <pre class="mermaid">\(escape(code))</pre>
-            <script src="mermaid.min.js"></script>
-            <script>
+            <script nonce="\(nonce)" src="mermaid.min.js"></script>
+            <script nonce="\(nonce)">
             mermaid.initialize({ startOnLoad: false, theme: 'base',
               securityLevel: 'strict', fontFamily: '-apple-system, sans-serif',
               themeVariables: \(chartVariables(theme)) });
@@ -38,12 +45,13 @@ enum RichBlock: Equatable {
             </script>
             """
         case .svg:
-            body = code + "<script>report()</script>"
+            body = code + "<script nonce=\"\(nonce)\">report()</script>"
         case .html:
             body = code
         }
         return """
         <!doctype html><html><head><meta charset="utf-8">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-\(nonce)'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'">
         <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
         <style>
         html,body{margin:0;padding:0;background:transparent;color:\(fg);font-family:-apple-system,sans-serif}
@@ -51,7 +59,7 @@ enum RichBlock: Equatable {
         svg{max-width:100%;height:auto}
         pre.mermaid{margin:0;width:100%;display:flex;justify-content:center}
         </style>
-        <script>function report(){window.webkit.messageHandlers.size.postMessage(document.body.scrollHeight)}</script>
+        <script nonce="\(nonce)">function report(){window.webkit.messageHandlers.size.postMessage(document.body.scrollHeight)}</script>
         </head><body>\(body)</body></html>
         """
     }
@@ -181,7 +189,7 @@ struct HTMLBlockView<Code: View>: View {
                     .font(.ody(size: 13, weight: .semibold))
                     .foregroundStyle(theme.onAccent)
                     .padding(.horizontal, 14).padding(.vertical, 7)
-                    .background(theme.accent, in: Capsule())
+                    .background(theme.accentFill, in: Capsule())
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("message.htmlPreview")
@@ -224,10 +232,19 @@ struct WebSnippet {
             }
         }
 
-        // The first load is the page itself; links open nowhere from here.
+        // Only the page itself loads. A script's `location = …` or a meta
+        // refresh is `.other` too — the kind was all this looked at, so the
+        // page could send the web view anywhere (review G13, 2026-12-07).
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                      decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-            decisionHandler(action.navigationType == .other ? .allow : .cancel)
+            decisionHandler(Self.isThePage(action) ? .allow : .cancel)
+        }
+
+        static func isThePage(_ action: WKNavigationAction) -> Bool {
+            guard action.navigationType == .other, let url = action.request.url else { return false }
+            if url.absoluteString == "about:blank" { return true }
+            guard let base = RichBlock.resourceBase else { return false }
+            return url.standardizedFileURL == base.standardizedFileURL
         }
     }
 
@@ -258,14 +275,22 @@ struct WebSnippet {
     }
 }
 
+// The content controller holds its message handler strongly: without taking
+// it off, every block ever drawn kept its web view alive.
 #if os(iOS)
 extension WebSnippet: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView { makeWebView(context) }
     func updateUIView(_ view: WKWebView, context: Context) { load(view, context) }
+    static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) {
+        view.configuration.userContentController.removeScriptMessageHandler(forName: "size")
+    }
 }
 #else
 extension WebSnippet: NSViewRepresentable {
     func makeNSView(context: Context) -> WKWebView { makeWebView(context) }
     func updateNSView(_ view: WKWebView, context: Context) { load(view, context) }
+    static func dismantleNSView(_ view: WKWebView, coordinator: Coordinator) {
+        view.configuration.userContentController.removeScriptMessageHandler(forName: "size")
+    }
 }
 #endif

@@ -185,3 +185,27 @@ extension EnvironmentValues {
         set { self[PaneControlsKey.self] = newValue }
     }
 }
+
+/// The look of a filled primary button (Entrar, Gerar imagem, Verificar…).
+/// Enabled: the accent's fill tone with white or dark text at ≥ 4.5:1 (see
+/// `Theme.accentFill`). Disabled: a neutral surface with a border and the
+/// secondary text colour (≥ 4.6:1 on it) — the old 60% opacity over the accent
+/// left the label at 2.56:1, and 1.76:1 on Gerar imagem (UX review, 2026-12-08).
+struct PrimaryFill: ViewModifier {
+    let theme: Theme
+    var enabled = true
+    func body(content: Content) -> some View {
+        content
+            .foregroundStyle(enabled ? theme.onAccent : theme.secondaryText)
+            .background(enabled ? theme.accentFill : theme.panel,
+                        in: RoundedRectangle(cornerRadius: Radius.control))
+            .overlay(RoundedRectangle(cornerRadius: Radius.control)
+                .stroke(theme.border, lineWidth: enabled ? 0 : 1))
+    }
+}
+
+extension View {
+    func primaryFill(_ theme: Theme, enabled: Bool = true) -> some View {
+        modifier(PrimaryFill(theme: theme, enabled: enabled))
+    }
+}

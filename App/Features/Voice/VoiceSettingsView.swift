@@ -45,6 +45,14 @@ struct VoiceSettingsView: View {
     private var lang: VoiceLang? { VoiceLang(rawValue: langFilter) }
     private var languageChosen: Bool { langFilter != Self.noLanguage }
 
+    /// The catalogue opens on the app's language (UX review: it stayed hidden
+    /// behind "Escolha um idioma"); a language with no tuned model gets the
+    /// universal ones.
+    static func defaultFilter(appLanguage code: String) -> String {
+        let base = String(code.prefix { $0 != "-" && $0 != "_" }).lowercased()
+        return (VoiceLang.allCases.first { $0.whisperCode == base } ?? .universal).rawValue
+    }
+
     /// Open/closed state of one size group. Keyed by engine as well as bucket:
     /// "Up to 1 GB" under Whisper and under Parakeet are two different rows.
     private func bucketBinding(_ engine: STTModelEngine, _ bucket: VoiceModel.Bucket) -> Binding<Bool> {
@@ -76,7 +84,7 @@ struct VoiceSettingsView: View {
                 speechLanguagePicker
             } header: { Text("Voz → Texto") } footer: {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Nativo = transcrição ao vivo enquanto você fala (tipo Claude/Gemini). \"Modelo\" = Whisper offline no aparelho. \"Servidor\" = o Whisper do seu Open WebUI (envia o áudio e transcreve no fim).")
+                    Text("Nativo = transcrição ao vivo enquanto você fala. \"Modelo\" = Whisper offline no aparelho. \"Servidor\" = o Whisper do seu Open WebUI (envia o áudio e transcreve no fim).")
                     if sttLanguage == SpeechLanguage.followApp {
                         Text("A voz nativa e o reconhecimento nativo seguem o idioma do app (Ajustes › Idioma).")
                     } else {
@@ -163,7 +171,7 @@ struct VoiceSettingsView: View {
                     Text(e).font(.footnote).foregroundStyle(theme.danger)
                 }
             } header: { Text("Texto → Voz") } footer: {
-                Text("Neural = PocketTTS (CoreML/Neural Engine), bem mais natural que a voz nativa. Existe em português, inglês, espanhol, francês, alemão e italiano — segue o idioma do app e baixa ~550 MB por idioma na primeira vez. Roda só no iPhone físico (não no simulador).")
+                Text("Neural = PocketTTS (CoreML/Neural Engine), bem mais natural que a voz nativa. Existe em português, inglês, espanhol, francês, alemão e italiano — segue o idioma do app e baixa ~550 MB por idioma na primeira vez. Roda no próprio aparelho.")
             }
 
             Section {
@@ -237,7 +245,12 @@ struct VoiceSettingsView: View {
         .scrollContentBackground(.hidden)
         .background(theme.bg)
         .tint(theme.accent)
-        .onAppear { downloads.refresh(); neural.refresh() }
+        .onAppear {
+            downloads.refresh(); neural.refresh()
+            if langFilter == Self.noLanguage {
+                langFilter = Self.defaultFilter(appLanguage: uiLanguage.current.rawValue)
+            }
+        }
         // Re-scan after a download finishes, so the new pack (and the freed or
         // claimed space) shows up without leaving the screen.
         .onChange(of: speech.neuralReady) { _, ready in if ready { neural.refresh() } }

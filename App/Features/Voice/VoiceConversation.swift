@@ -44,6 +44,28 @@ final class VoiceConversation: ObservableObject {
     /// default: the server only runs tools for its own browser tab, so without
     /// this a question about today got a search command read out as the answer.
     static let webSearchKey = "voice.webSearch.enabled"
+    /// Workspace tools armed in the Voz tab, remembered per server and account
+    /// (`toolsScope`): a call is started hands-free and nobody re-picks tools
+    /// each time, but a pick made on one server must not follow the person to
+    /// another, nor to another account on the same one.
+    static let toolsKey = "voice.toolIDs.byAccount"
+
+    /// The workspace tools this account may use (`/api/v1/tools/`), read each
+    /// time the screen opens. Empty: no menu.
+    @Published private(set) var availableTools: [OWNamedItem] = []
+    /// What is armed for this call (report on 1.16 (30): in a call the model
+    /// could only talk, the tools the chat offers were out of reach). In the
+    /// Voz tab it is the remembered pick; in a call opened from a chat it is
+    /// that chat's, and nothing is remembered.
+    @Published private(set) var toolIDs: Set<String> = []
+    /// False for a call opened from a chat (its tools are the chat's) — a pick
+    /// there must not rewrite the Voz tab's.
+    private var remembersTools = true
+    private var toolsLoad: Task<Void, Never>?
+    /// False for a call opened from a temporary chat: that chat is never saved,
+    /// and the call must not save it either — `persist()` created a server chat
+    /// with the whole temporary history in it.
+    private(set) var savesToServer = true
 
     let models: [OWModel]
     private let client: OpenWebUIClient
@@ -55,7 +77,13 @@ final class VoiceConversation: ObservableObject {
     /// Memory with each turn, and let the model read their Notes. Per turn, for
     /// the same reason as `serverSearches`.
     private let sendsMemory: () -> Bool
-    private let offersNotes: () -> Bool
+    /// Takes the turn's tool ids: notes are not offered next to them.
+    private let offersNotes: ([String]) -> Bool
+    /// The server drops `tool_ids` with plugins off (`OWServerConfig`); asked
+    /// per turn, since the signed-in config can arrive after the screen opened.
+    private let pluginsAvailable: () -> Bool
+    /// Server and account the remembered pick belongs to.
+    private let toolsScope: () -> String
     private let voice = VoiceInputManager()
     private let tts = SpeechManager.shared
     private let bargeMonitor = BargeInMonitor()
@@ -99,12 +127,16 @@ final class VoiceConversation: ObservableObject {
          models: [OWModel], defaultModel: String? = nil,
          serverSearches: @escaping () -> Bool = { true },
          sendsMemory: @escaping () -> Bool = { false },
-         offersNotes: @escaping () -> Bool = { false }) {
+         offersNotes: @escaping ([String]) -> Bool = { _ in false },
+         pluginsAvailable: @escaping () -> Bool = { true },
+         toolsScope: @escaping () -> String = { "" }) {
         self.client = client
         self.completions = completions
         self.serverSearches = serverSearches
         self.sendsMemory = sendsMemory
         self.offersNotes = offersNotes
+        self.pluginsAvailable = pluginsAvailable
+        self.toolsScope = toolsScope
         self.models = models
         // Same remembered pick the chat screen opens with — voice was its own
         // `models.first`, so it reset on every session too.
@@ -206,10 +238,16 @@ final class VoiceConversation: ObservableObject {
     /// Loads an existing server chat so voice continues it (one-time, used when
     /// opening the voice screen from a chat's voice button). Carries the chat's
     /// model and its saved per-conversation voice.
-    func seedOnce(chatID: String?, messages: [OWMessage], model seedModel: String? = nil) {
+    func seedOnce(chatID: String?, messages: [OWMessage], model seedModel: String? = nil,
+                  toolIDs seedTools: Set<String> = [], temporary: Bool = false) {
         guard !seeded else { return }
         seeded = true
         self.chatID = chatID
+        // The call uses the chat's tools — none, if the chat had none — and
+        // leaves the Voz tab's remembered pick alone.
+        remembersTools = false
+        toolIDs = seedTools
+        savesToServer = !temporary
         // A reply saved before tool calls were handled can be nothing but the
         // call the model wrote out. Sent back as history it is an example the
         // model copies, so it is cut here — and a turn left empty dropped.
@@ -258,6 +296,23 @@ final class VoiceConversation: ObservableObject {
             scripted = true
             turns.append(Turn(role: "user", text: said))
             ask(said)
+            return
+        }
+        // A WAV instead of the microphone: through the endpointer and the
+        // selected STT engine (`TestVoiceWAV`), then the same turn as a voice.
+        if let wav = TestVoiceWAV.input, !scripted {
+            scripted = true
+            phase = .listening
+            let heard = await TestVoiceWAV.hear(wav, voice: voice,
+                                                silence: EndpointWait.stored().seconds(liveTranscript: false))
+            guard active else { return }
+            guard !heard.text.isEmpty else {
+                error = "-testVoiceInputWav: nothing recognised in the file."
+                stop(); return
+            }
+            phase = .thinking
+            turns.append(Turn(role: "user", text: heard.text))
+            ask(heard.text)
             return
         }
         #endif
@@ -420,6 +475,85 @@ final class VoiceConversation: ObservableObject {
         }
     }
 
+    // MARK: - Tools
+
+    /// Reads the workspace tools again (each time the screen shows: a tool made
+    /// or removed in the web counts from the next call). A turn that starts while
+    /// this runs waits for it — the first turn left with nothing armed when it
+    /// beat the list. A failure keeps the list there was; with none, no menu,
+    /// and the call works as it did before tools could be picked.
+    func refreshTools() async {
+        if toolsLoad == nil {
+            toolsLoad = Task { [weak self] in
+                guard let self else { return }
+                if let list = try? await self.client.tools() { self.adoptTools(list) }
+                self.toolsLoad = nil
+            }
+        }
+        await toolsLoad?.value
+    }
+
+    /// Keeps only what the server listed, so an id it dropped (another server,
+    /// a tool deleted or unshared) cannot keep the 🔧 lit with nothing in the
+    /// menu to untick.
+    private func adoptTools(_ list: [OWNamedItem]) {
+        availableTools = list
+        let listed = Set(list.map(\.id))
+        if remembersTools {
+            toolIDs = Self.rememberedTools(scope: toolsScope()).intersection(listed)
+            Self.remember(toolIDs, scope: toolsScope())
+        } else {
+            toolIDs.formIntersection(listed)
+        }
+    }
+
+    func toggleTool(_ id: String) {
+        if toolIDs.contains(id) { toolIDs.remove(id) } else { toolIDs.insert(id) }
+        if remembersTools { Self.remember(toolIDs, scope: toolsScope()) }
+    }
+
+    /// What goes out with the next turn, and what lights the 🔧.
+    var armedTools: [String] {
+        pluginsAvailable() ? Self.sendableTools(picked: toolIDs, listed: availableTools) : []
+    }
+
+    static func rememberedTools(scope: String) -> Set<String> {
+        let all = UserDefaults.standard.dictionary(forKey: toolsKey) as? [String: [String]] ?? [:]
+        return Set(all[scope] ?? [])
+    }
+
+    static func remember(_ ids: Set<String>, scope: String) {
+        var all = UserDefaults.standard.dictionary(forKey: toolsKey) as? [String: [String]] ?? [:]
+        all[scope] = ids.isEmpty ? nil : ids.sorted()
+        UserDefaults.standard.set(all, forKey: toolsKey)
+    }
+
+    static func forgetTools(scope: String) { remember([], scope: scope) }
+
+    /// The armed tools the server listed for this account, in its order. A pick
+    /// remembered from another server, or one this account lost, would be
+    /// refused — and before the list arrives nothing is known, so nothing goes.
+    nonisolated static func sendableTools(picked: Set<String>, listed: [OWNamedItem]) -> [String] {
+        listed.map(\.id).filter(picked.contains)
+    }
+
+    struct TurnRequest {
+        var options: OWStreamOptions
+        var search: OWReplySearch
+        var notes: Bool
+    }
+
+    /// What one turn of the call asks the server for. Workspace tools go as
+    /// `tool_ids`, which the server resolves only for a request with no `tools`
+    /// key of its own — so the app's search and notes are not declared next to
+    /// them (`buildRequest`). A search the model writes out still runs.
+    nonisolated static func turnRequest(webSearch: Bool, memory: Bool, toolIDs: [String],
+                                        notesAllowed: ([String]) -> Bool) -> TurnRequest {
+        TurnRequest(options: OWStreamOptions(toolIDs: toolIDs, memory: memory),
+                    search: OWReplySearch(offer: webSearch && toolIDs.isEmpty, mayRun: webSearch),
+                    notes: toolIDs.isEmpty && notesAllowed(toolIDs))
+    }
+
     // MARK: - Think (LLM)
 
     private func ask(_ userText: String) {
@@ -431,13 +565,16 @@ final class VoiceConversation: ObservableObject {
         var msgs = [OWChatMessageInput(role: "system", text: Self.systemPrompt)]
         for t in turns { msgs.append(OWChatMessageInput(role: t.role, text: t.text)) }
         let allowed = (UserDefaults.standard.object(forKey: Self.webSearchKey) as? Bool ?? true) && serverSearches()
-        let memory = sendsMemory()
-        let notes = offersNotes()
         let replyTurn = Turn(role: "assistant", text: "")
         turns.append(replyTurn)
         speakingTurnID = replyTurn.id
         streamTask = Task { [weak self] in
             guard let self else { return }
+            // A turn that beat the tool list waits for it, so what is armed goes.
+            await self.toolsLoad?.value
+            if Task.isCancelled { return }
+            let request = Self.turnRequest(webSearch: allowed, memory: self.sendsMemory(),
+                                           toolIDs: self.armedTools, notesAllowed: self.offersNotes)
             // Timed because the voice loop's wait is not obviously the TTS: with
             // sentence-by-sentence speech the model's own latency to the first
             // sentence is what is left, and there is no way to tell a slow model
@@ -451,9 +588,9 @@ final class VoiceConversation: ObservableObject {
                 // question instead of saying it has no information. The status
                 // is not spoken — the reply simply takes a moment longer.
                 for try await u in self.completions.streamReply(model: model, messages: msgs,
-                                                                options: OWStreamOptions(memory: memory),
-                                                                search: OWReplySearch(offer: allowed, mayRun: allowed),
-                                                                notes: notes) {
+                                                                options: request.options,
+                                                                search: request.search,
+                                                                notes: request.notes) {
                     if Task.isCancelled { return }
                     switch u {
                     case .searching(let q):
@@ -521,7 +658,7 @@ final class VoiceConversation: ObservableObject {
 
     /// (creates the chat on the first reply, then updates it each turn).
     private func persist() async {
-        guard let model else { return }
+        guard savesToServer, let model else { return }
         let msgs: [OWMessage] = turns.compactMap { t in
             let txt = t.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !txt.isEmpty else { return nil }

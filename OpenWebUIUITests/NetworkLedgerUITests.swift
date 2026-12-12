@@ -158,7 +158,7 @@ final class NetworkLedgerUITests: XCTestCase {
         // 6. Back to the list.
         mark("06-back-to-list")
         app.navigationBars.buttons.firstMatch.tap()
-        XCTAssertTrue(app.buttons["chats.newMenu"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["chats.new"].waitForExistence(timeout: 10))
         sleep(6)
 
         // 7–10. Each tab, first visit.
@@ -200,7 +200,7 @@ final class NetworkLedgerUITests: XCTestCase {
         sleep(8)
         mark("14b-voice-turn")
         select(app, tab: "Voz")
-        let start = app.buttons["Iniciar conversa"]
+        let start = app.buttons["Iniciar conversa por voz"]
         XCTAssertTrue(start.waitForExistence(timeout: 10))
         start.tap()
         let running = NSPredicate { _, _ in !start.exists }

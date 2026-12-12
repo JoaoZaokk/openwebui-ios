@@ -369,6 +369,9 @@ final class SpeechManager: NSObject, ObservableObject {
         // loop the report is what reopens the microphone, so the assistant sang
         // straight into it.
         guard activateTTSSession() else { chunkFailed(id, sessionFailure); return }
+        #if DEBUG
+        TestVoiceWAV.save(data)
+        #endif
         do {
             let p = try AVAudioPlayer(data: data)
             p.delegate = self
@@ -586,6 +589,9 @@ final class SpeechManager: NSObject, ObservableObject {
         currentUtterance = u
         speakingID = id
         synth.speak(u)
+        #if DEBUG
+        TestVoiceWAV.render(u)
+        #endif
     }
 
     // MARK: - Neural (PocketTTS)

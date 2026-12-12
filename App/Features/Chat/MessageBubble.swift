@@ -28,6 +28,8 @@ struct MessageBubble: View, Equatable {
     @State private var editing = false
     @State private var draft = ""
     @State private var selecting = false
+    @State private var copiedReply = false
+    @FocusState private var editorFocused: Bool
 
     struct ViewerImage: Identifiable { let id = UUID(); let url: String }
 
@@ -71,6 +73,11 @@ struct MessageBubble: View, Equatable {
                     bubble.contextMenu { messageMenu }
                 }
                 if !editing, !isStreaming { actionBar }
+                // Started from the long-press menu while the reply still streams:
+                // the 🔊 that stops it is there too, not only once it settles.
+                else if !editing, speech.isSpeaking(message.id) || speech.isPreparing(message.id) {
+                    speakButton(size: 12)
+                }
                 if !isStreaming { timeLabel }
             }
             if !isUser, replyStyle == .bubble || replyStyle == .glass { Spacer(minLength: 36) }
@@ -89,19 +96,26 @@ struct MessageBubble: View, Equatable {
     /// every message, so it has to disappear until you look for it.
     @ViewBuilder
     private var actionBar: some View {
-        // A sent message had no 🔊 anywhere — the only one lived in the reply
-        // header, so what the user wrote could not be listened to at all.
-        let canSpeakSent = isUser && !message.content.isEmpty
-        let hasActions = branch != nil || canSpeakSent
-            || (!isUser && (onRegenerate != nil || onRetryModel != nil))
+        // Under a reply: 🔊, Copiar, ↻ and "outro modelo", each a 44 pt target
+        // (they were 10-28 pt), Copiar in sight instead of behind a long press,
+        // and "outro modelo" with an icon of its own — it was a second circular
+        // arrow next to ↻ (UX review, 2026-12-08). A sent message keeps 🔊 and
+        // Copiar in its long-press menu only.
+        let canSpeak = !isUser && !message.content.isEmpty
+        let hasActions = branch != nil || canSpeak
+            || (!isUser && (onRegenerate != nil || (onRetryModel != nil && !models.isEmpty)))
         if hasActions {
-            HStack(spacing: 16) {
-                if canSpeakSent { speakButton(size: 12) }
+            HStack(spacing: 0) {
+                if canSpeak {
+                    speakButton(size: 13)
+                    copyReplyButton
+                }
                 if let b = branch { branchNav(b) }
                 if !isUser, let onRegenerate {
-                    Button { onRegenerate() } label: { Image(systemName: "arrow.clockwise") }
+                    Button { onRegenerate() } label: { actionIcon("arrow.clockwise") }
                         .buttonStyle(.plain)
                         .accessibilityLabel(L("Regenerar"))
+                        .accessibilityIdentifier("message.regenerate")
                 }
                 if !isUser, !models.isEmpty, let onRetryModel {
                     Menu {
@@ -109,9 +123,10 @@ struct MessageBubble: View, Equatable {
                             Button(ModelAliases.shared.display(m)) { onRetryModel(m.id) }
                         }
                     } label: {
-                        Image(systemName: "arrow.triangle.2.circlepath")
+                        actionIcon("cpu")
                     }
                     .accessibilityLabel(L("Tentar com outro modelo"))
+                    .accessibilityIdentifier("message.retryModel")
                 }
             }
             .font(.ody(size: 12))
@@ -121,14 +136,42 @@ struct MessageBubble: View, Equatable {
         }
     }
 
+    /// One glyph of the action row, in a 44 × 44 pt target.
+    private func actionIcon(_ name: String) -> some View {
+        Image(systemName: name)
+            .font(.ody(size: 13))
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+    }
+
+    /// Copiar under a reply, with a checkmark for a moment.
+    private var copyReplyButton: some View {
+        Button {
+            #if os(iOS)
+            UIPasteboard.general.string = message.content
+            #else
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(message.content, forType: .string)
+            #endif
+            copiedReply = true
+            Task { try? await Task.sleep(nanoseconds: 1_200_000_000); copiedReply = false }
+        } label: {
+            actionIcon(copiedReply ? "checkmark" : "doc.on.doc")
+                .foregroundStyle(copiedReply ? theme.accent : theme.secondaryText)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text("Copiar"))
+        .accessibilityIdentifier("message.copy")
+    }
+
     private func branchNav(_ b: (index: Int, total: Int)) -> some View {
-        HStack(spacing: 9) {
-            Button { onBranch?(-1) } label: { Image(systemName: "chevron.left") }
+        HStack(spacing: 0) {
+            Button { onBranch?(-1) } label: { actionIcon("chevron.left") }
                 .buttonStyle(.plain).disabled(b.index <= 1)
                 .accessibilityLabel(L("Resposta anterior"))
             Text(verbatim: "\(b.index)/\(b.total)")
                 .font(.ody(size: 11))
-            Button { onBranch?(1) } label: { Image(systemName: "chevron.right") }
+            Button { onBranch?(1) } label: { actionIcon("chevron.right") }
                 .buttonStyle(.plain).disabled(b.index >= b.total)
                 .accessibilityLabel(L("Próxima resposta"))
         }
@@ -144,12 +187,16 @@ struct MessageBubble: View, Equatable {
             Button {
                 #if os(iOS)
                 UIPasteboard.general.string = message.content
+                #else
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(message.content, forType: .string)
                 #endif
             } label: { Label(L("Copiar"), systemImage: "doc.on.doc") }
             // `.textSelection` on a SwiftUI Text offers only "copy all" on
             // iPhone; a part of an answer could not be copied (report from 1.10).
             Button { selecting = true } label: {
-                Label(L("Selecionar texto"), systemImage: "selection.pin.in.out")
+                // `selection.pin.in.out` reads as a crop tool (UX review, 2026-12-08).
+                Label(L("Selecionar texto"), systemImage: "text.cursor")
             }
         }
         if isUser, onEdit != nil {
@@ -166,12 +213,18 @@ struct MessageBubble: View, Equatable {
     /// forks a new branch instead of overwriting — the original stays reachable.
     private var editor: some View {
         VStack(alignment: .trailing, spacing: 6) {
+            // Focused, outlined, keyboard up: the bubble looked unchanged and
+            // only "Cancelar  Enviar" said it was editable (UX review, 2026-12-08).
             TextField(L("Editar mensagem"), text: $draft, axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(.ody(.body))
                 .foregroundStyle(theme.fg)
+                .focused($editorFocused)
                 .padding(.horizontal, 14).padding(.vertical, 10)
                 .background(theme.userBubble, in: RoundedRectangle(cornerRadius: Radius.card))
+                .overlay(RoundedRectangle(cornerRadius: Radius.card).stroke(theme.accent, lineWidth: 1.5))
+                .onAppear { editorFocused = true }
+                .accessibilityIdentifier("message.editor")
             HStack(spacing: 12) {
                 Button(L("Cancelar")) { editing = false }
                     .buttonStyle(.plain).foregroundStyle(theme.secondaryText)
@@ -211,22 +264,23 @@ struct MessageBubble: View, Equatable {
             Text(verbatim: modelLabel)
                 .font(.ody(size: 11))
                 .foregroundStyle(theme.secondaryText)
-            if !message.content.isEmpty { speakButton(size: 11) }
         }
     }
 
-    /// 🔊 for this message — on a reply it sits in the header, on a sent message
-    /// in the action row under the bubble.
+    /// 🔊 for this message, first in the action row under the bubble.
     private func speakButton(size: CGFloat) -> some View {
         let speaking = speech.isSpeaking(message.id)
         return Button { speech.toggle(message.content, id: message.id) } label: {
             if speech.isPreparing(message.id) {
+                // Same 28 × 28 as the icon: the row jumped while it loaded.
                 ProgressView().controlSize(.mini)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
             } else {
                 Image(systemName: speaking ? "speaker.wave.2.fill" : "speaker.wave.2")
                     .font(.ody(size: size))
                     .foregroundStyle(speaking ? theme.accent : theme.secondaryText)
-                    .frame(minWidth: 28, minHeight: 28)
+                    .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
             }
         }
@@ -300,11 +354,7 @@ struct MessageBubble: View, Equatable {
     /// those into a card too — one affordance either way, never both.
     private var toolUses: [OWToolUse] {
         if !message.toolUses.isEmpty { return message.toolUses }
-        guard !message.sources.isEmpty else { return [] }
-        return [OWToolUse(action: "web_search", query: "", results: "",
-                          sources: message.sources.map {
-                              OWSource(title: $0.name, url: $0.url ?? "")
-                          })]
+        return OWToolUse.cards(fromCitations: message.sources)
     }
 
     @AppStorage(ReplyStyle.key) private var replyStyleRaw = ReplyStyle.auto.rawValue
@@ -346,14 +396,34 @@ struct MessageBubble: View, Equatable {
                     // One line per newline, as on the web: options a model writes
                     // one per line were joined into a single paragraph.
                     .markdownSoftBreakMode(.lineBreak)
-                    .markdownTextStyle { ForegroundColor(theme.fg) }
+                    // The chosen font reaches the reply too: on paper (serif) and
+                    // ocean (mono) the reply stayed in the system font.
+                    .markdownTextStyle {
+                        ForegroundColor(theme.fg)
+                        FontFamily(Appearance.fontFamily.customName.map { .custom($0) }
+                                   ?? .system(Appearance.fontFamily.design))
+                    }
+                    // A bullet is decoration: VoiceOver read each one as "Círculo".
+                    .markdownBulletedListMarker(BlockStyle { _ in
+                        Text(verbatim: "•")
+                            .relativeFrame(minWidth: .em(1.5), alignment: .trailing)
+                            .accessibilityHidden(true)
+                    })
+                    // Inline code a touch smaller, on the border tone: on `panel`
+                    // it sat almost on the background (UX review, 2026-12-08).
                     .markdownTextStyle(\.code) {
                         FontFamilyVariant(.monospaced)
-                        BackgroundColor(theme.panel)
+                        FontSize(.em(0.92))
+                        BackgroundColor(theme.border)
                     }
                     .markdownBlockStyle(\.codeBlock) { configuration in
+                        // The block replaces the theme's, and its margin went
+                        // with it: the paragraph after a code block sat on its
+                        // bottom edge. Same space as between paragraphs.
                         CodeBlockView(configuration: configuration)
+                            .markdownMargin(top: .zero, bottom: .em(1))
                     }
+                    .markdownCodeSyntaxHighlighter(ThemeCodeHighlighter(theme: theme))
                     .textSelection(.enabled)
             }
         }
@@ -370,8 +440,33 @@ struct MessageBubble: View, Equatable {
     }
 }
 
-/// Fenced code block: panel surface, horizontal scroll for long lines, a small
-/// language chip, and a copy button for the raw code.
+/// Paints the parts `CodeHighlight` finds in the theme's colours: a reply's code
+/// was one colour (UX review, 2026-12-08). Keywords take the accent; strings,
+/// numbers and comments a hue each that reads on the theme's dark or light panel.
+struct ThemeCodeHighlighter: CodeSyntaxHighlighter {
+    let theme: Theme
+
+    func highlightCode(_ code: String, language: String?) -> Text {
+        let dark = theme.isDark
+        var out = AttributedString()
+        for seg in CodeHighlight.segments(code, language: language) {
+            var part = AttributedString(String(code[seg.range]))
+            switch seg.kind {
+            case .keyword: part.foregroundColor = theme.accent
+            case .string: part.foregroundColor = Color(hex: dark ? "7ee787" : "116329")
+            case .number: part.foregroundColor = Color(hex: dark ? "ffa657" : "953800")
+            case .comment: part.foregroundColor = theme.secondaryText
+            case .plain: break
+            }
+            out += part
+        }
+        return Text(out)
+    }
+}
+
+/// Fenced code block: panel surface, a header bar with the language and Copiar,
+/// and the code under it with horizontal scroll for long lines. The language
+/// chip and the copy button used to float over the first line of code.
 struct CodeBlockView: View {
     let configuration: CodeBlockConfiguration
     @Environment(\.theme) private var theme
@@ -393,24 +488,24 @@ struct CodeBlockView: View {
     }
 
     private var codeCard: some View {
-        ZStack(alignment: .topTrailing) {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                if let lang = configuration.language, !lang.isEmpty {
+                    Text(verbatim: lang.lowercased())
+                        .font(.ody(size: 11).monospaced())
+                        .foregroundStyle(theme.secondaryText)
+                }
+                Spacer(minLength: 8)
+                copyButton
+            }
+            .padding(.leading, 12)
+            .padding(.trailing, 4)
+            Rectangle().fill(theme.hairline).frame(height: 1)
             ScrollView(.horizontal, showsIndicators: false) {
                 configuration.label
                     .markdownTextStyle { FontFamilyVariant(.monospaced) }
                     .padding(12)
-                    .padding(.trailing, 40)   // keep the first line clear of the controls
             }
-            HStack(spacing: 2) {
-                if let lang = configuration.language, !lang.isEmpty {
-                    Text(lang)
-                        .font(.ody(size: 10))
-                        .foregroundStyle(theme.secondaryText)
-                        .padding(.horizontal, 7).padding(.vertical, 2)
-                        .background(theme.bg.opacity(0.6), in: Capsule())
-                }
-                copyButton
-            }
-            .padding(.horizontal, 4)
         }
         .background(theme.panel, in: RoundedRectangle(cornerRadius: Radius.control))
         .overlay(RoundedRectangle(cornerRadius: Radius.control).stroke(theme.hairline, lineWidth: 1))
@@ -424,13 +519,18 @@ struct CodeBlockView: View {
             copied = true
             Task { try? await Task.sleep(nanoseconds: 1_200_000_000); copied = false }
         } label: {
-            Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                .font(.ody(size: 11))
-                .foregroundStyle(copied ? theme.accent : theme.secondaryText)
-                .frame(minWidth: 32, minHeight: 32)
-                .contentShape(Rectangle())
+            HStack(spacing: 5) {
+                Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                Text(L("Copiar"))
+            }
+            .font(.ody(size: 12))
+            .foregroundStyle(copied ? theme.accent : theme.secondaryText)
+            .padding(.horizontal, 8)
+            .frame(minWidth: 44, minHeight: 36)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier("code.copy")
         .accessibilityLabel(Text("Copiar"))
         #if os(iOS)
         .sensoryFeedback(.impact(weight: .light), trigger: copyTap)
@@ -470,12 +570,21 @@ struct ReasoningDisclosure: View {
                             .font(.ody(size: 12).weight(.semibold))
                         let line = Self.currentLine(text)
                         if !line.isEmpty {
-                            Text(verbatim: "· " + line)
-                                .font(.ody(size: 12))
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                                .contentTransition(.opacity)
-                                .animation(.easeOut(duration: 0.25), value: line)
+                            // The new sentence pushes the old one up and out of a
+                            // clipped one-line strip. A cross-fade drew both in the
+                            // same place for a quarter second, and while the model
+                            // streams the line changes often enough that the
+                            // overlap was what people saw (UX review, 2026-12-08).
+                            ZStack(alignment: .leading) {
+                                Text(verbatim: "· " + line)
+                                    .font(.ody(size: 12))
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                    .id(line)
+                                    .transition(.push(from: .bottom))
+                            }
+                            .clipped()
+                            .animation(.easeOut(duration: 0.25), value: line)
                         }
                     } else {
                         Image(systemName: "brain").font(.ody(size: 11))
@@ -549,72 +658,129 @@ struct ToolUseCard: View {
     let tool: OWToolUse
     @Environment(\.theme) private var theme
     @State private var expanded = false
+    @State private var reading: ReadingPage?
+
+    struct ReadingPage: Identifiable { let url: URL; var id: String { url.absoluteString } }
+
+    /// "1 fonte" / "N fontes" — the bare number said nothing (UX review, 2026-12-08).
+    private var sourceCount: String {
+        tool.sources.count == 1 ? L("1 fonte") : L("%@ fontes", String(tool.sources.count))
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 0) {
+            // A 44 pt header (it was 14.3 pt), with its open/closed state spoken.
             Button { withAnimation(.easeInOut(duration: 0.18)) { expanded.toggle() } } label: {
                 HStack(spacing: 6) {
                     Image(systemName: tool.icon).font(.ody(size: 11))
                     Text(tool.title).font(.ody(size: 12)).lineLimit(1)
                     Spacer(minLength: 6)
                     if !tool.sources.isEmpty {
-                        Text("\(tool.sources.count)").font(.ody(size: 10))
+                        Text(verbatim: sourceCount).font(.ody(size: 11))
                     }
                     Image(systemName: "chevron.right")
                         .font(.ody(size: 9, weight: .semibold))
                         .rotationEffect(.degrees(expanded ? 90 : 0))
+                        .accessibilityHidden(true)
                 }
                 .foregroundStyle(theme.secondaryText)
+                .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityValue(Text(expanded ? "Aberto" : "Fechado"))
+            .accessibilityIdentifier("tool.card")
 
             if expanded {
-                if !tool.results.isEmpty {
-                    Text(tool.results)
-                        .font(.ody(size: 11))
-                        .foregroundStyle(theme.secondaryText)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                if !tool.sources.isEmpty {
-                    VStack(alignment: .leading, spacing: 3) {
-                        ForEach(Array(tool.sources.enumerated()), id: \.offset) { i, s in
-                            if let url = URL(string: s.url) {
-                                Link(destination: url) {
-                                    Text("\(i + 1). \(s.title.isEmpty ? s.url : s.title)")
-                                        .font(.ody(size: 11)).foregroundStyle(theme.accent).lineLimit(1)
+                VStack(alignment: .leading, spacing: 8) {
+                    // The pages first: they are what a person opens this to check.
+                    if !tool.sources.isEmpty {
+                        VStack(alignment: .leading, spacing: 0) {
+                            ForEach(Array(tool.sources.enumerated()), id: \.offset) { i, s in
+                                if let url = URL(string: s.url), url.scheme?.hasPrefix("http") == true {
+                                    Button { reading = ReadingPage(url: url) } label: { sourceRow(i, s, url) }
+                                        .buttonStyle(.plain)
+                                        .accessibilityIdentifier("tool.source")
                                 }
                             }
                         }
                     }
+                    if !tool.results.isEmpty {
+                        Text(tool.results)
+                            .font(.ody(size: 11))
+                            .foregroundStyle(theme.secondaryText)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
+                .padding(.bottom, 10)
             }
         }
-        .padding(10)
+        .padding(.horizontal, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(theme.panel.opacity(0.5), in: RoundedRectangle(cornerRadius: Radius.control))
         .overlay(RoundedRectangle(cornerRadius: Radius.control).stroke(theme.hairline, lineWidth: 1))
+        #if os(iOS)
+        .sheet(item: $reading) { page in SafariView(url: page.url).ignoresSafeArea() }
+        #endif
+    }
+
+    /// Title and site of one page, a 44 pt row that opens it in the app.
+    private func sourceRow(_ i: Int, _ s: OWSource, _ url: URL) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(verbatim: "\(i + 1).").font(.ody(size: 11)).foregroundStyle(theme.secondaryText)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(verbatim: s.title.isEmpty ? (url.host ?? s.url) : s.title)
+                    .font(.ody(size: 12)).foregroundStyle(theme.accent).lineLimit(1)
+                Text(verbatim: url.host ?? s.url)
+                    .font(.ody(size: 10)).foregroundStyle(theme.secondaryText).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
     }
 }
 
-/// Three-dot pulsing indicator while waiting for the first token.
+#if os(iOS)
+import SafariServices
+
+/// A page opened from a reply, inside the app.
+struct SafariView: UIViewControllerRepresentable {
+    let url: URL
+    func makeUIViewController(context: Context) -> SFSafariViewController { SFSafariViewController(url: url) }
+    func updateUIViewController(_ vc: SFSafariViewController, context: Context) {}
+}
+#endif
+
+/// Three pulsing dots and a pulsing "Gerando…" while waiting for the first
+/// token — the dots alone read as frozen in a still (UX review, 2026-12-08).
 struct TypingDots: View {
     @Environment(\.theme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var animating = false
     var body: some View {
-        HStack(spacing: 5) {
-            ForEach(0..<3) { i in
-                Circle()
-                    .fill(theme.fg.opacity(0.7))
-                    .frame(width: 7, height: 7)
-                    .scaleEffect(animating ? 1 : 0.5)
-                    .animation(.easeInOut(duration: 0.5).repeatForever(autoreverses: true).delay(Double(i) * 0.16),
-                               value: animating)
+        HStack(spacing: 8) {
+            HStack(spacing: 5) {
+                ForEach(0..<3) { i in
+                    Circle()
+                        .fill(theme.fg.opacity(0.7))
+                        .frame(width: 7, height: 7)
+                        .scaleEffect(animating ? 1 : 0.5)
+                        .animation(.easeInOut(duration: 0.5).repeatForever(autoreverses: true).delay(Double(i) * 0.16),
+                                   value: animating)
+                }
             }
+            .accessibilityHidden(true)
+            Text("Gerando…")
+                .font(.ody(size: 12))
+                .foregroundStyle(theme.secondaryText)
+                .opacity(animating ? 1 : 0.45)
+                .animation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true), value: animating)
         }
-        .onAppear { animating = true }
+        .onAppear { animating = !reduceMotion }
         .frame(height: 14)
+        .accessibilityIdentifier("message.waiting")
     }
 }
 

@@ -11,9 +11,13 @@ struct ChatScreen: View {
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var vm: ChatViewModel
     @StateObject private var voice = VoiceInputManager()
+    /// The screen's width, for the title (see `titleWidth`).
+    @State private var screenWidth: CGFloat = 0
     @ObservedObject private var speech = SpeechManager.shared
     @FocusState private var inputFocused: Bool
     @State private var photoItems: [PhotosPickerItem] = []
+    /// A model from "Não conversam" waiting for a yes.
+    @State private var nonChatPick: OWModel?
     @State private var showPhotos = false
     @State private var showCamera = false
     @State private var showDocPicker = false
@@ -58,11 +62,15 @@ struct ChatScreen: View {
     private var capturing: Bool { false }
     #endif
 
+    /// What another screen asked this new chat to start with.
+    private let request: ChatRequest?
+
     init(app: AppState, chat: OWChatSummary?, temporary: Bool = false, folderID: String? = nil,
-         onChanged: @escaping () -> Void) {
+         request: ChatRequest? = nil, onChanged: @escaping () -> Void) {
         let model = app.makeChatViewModel(chat: chat, temporary: temporary, folderID: folderID)
         model.onChanged = onChanged
         _vm = StateObject(wrappedValue: model)
+        self.request = request
     }
 
     var body: some View {
@@ -84,30 +92,28 @@ struct ChatScreen: View {
         .sensoryFeedback(.success, trigger: vm.isStreaming) { old, new in old && !new }
         #endif
         .navigationBarTitleDisplayMode(.inline)
+        // Inside a conversation the tab bar was a third bar under the chips and
+        // the composer, 83 pt of the reading space (UX review, 2026-12-08).
+        #if os(iOS)
+        .toolbar(.hidden, for: .tabBar)
+        #endif
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { screenWidth = $0 }
         .toolbar {
-            ToolbarItem(placement: .principal) {
-                VStack(spacing: 1) {
-                    HStack(spacing: 6) {
-                        if vm.temporary {
-                            Image(systemName: "clock.badge.xmark")
-                                .font(.ody(size: 11)).foregroundStyle(theme.accent)
-                        }
-                        Text(vm.title)
-                            .font(.ody(.headline))
-                            .foregroundStyle(theme.fg).lineLimit(1)
-                    }
-                    modelMenu
-                }
-            }
+            // The title and the model under it are one control: the model line
+            // alone was a 12.7 pt target (UX review, 2026-12-08).
+            ToolbarItem(placement: .principal) { modelMenu }
             ToolbarItemGroup(placement: .topBarTrailing) {
-                Button {
-                    finding.toggle()
-                    if finding { findFocused = true } else { findQuery = ""; findIndex = 0 }
-                } label: {
-                    Image(systemName: "magnifyingglass").foregroundStyle(theme.accent)
+                // Nothing to find in a chat with no messages yet.
+                if !vm.messages.isEmpty {
+                    Button {
+                        finding.toggle()
+                        if finding { findFocused = true } else { findQuery = ""; findIndex = 0 }
+                    } label: {
+                        Image(systemName: "magnifyingglass").foregroundStyle(theme.accent)
+                    }
+                    .accessibilityLabel(Text("Buscar na conversa"))
+                    .accessibilityIdentifier("chat.find")
                 }
-                .accessibilityLabel(Text("Buscar na conversa"))
-                .accessibilityIdentifier("chat.find")
                 Button { showVoice = true } label: {
                     Image(systemName: "waveform").foregroundStyle(theme.accent)
                 }
@@ -117,6 +123,20 @@ struct ChatScreen: View {
         .onAppear {
             vm.loadHistoryIfNeeded()
             voice.client = app.client
+        }
+        .task(id: request?.id) {
+            guard let r = request else { return }
+            if let m = r.model { vm.selectModel(m); app.rememberModel(m) }
+            if let kb = r.knowledge { vm.attachKnowledge(kb) }
+            if let p = r.prompt, vm.input.isEmpty { vm.input = p }
+            if let t = r.toolIDs { vm.selectedToolIDs.formUnion(t) }
+            if let id = r.noteID, let note = try? await app.client.note(id) { await vm.attachNote(note) }
+        }
+        .confirmationDialog("Este modelo não é de conversa. Usar mesmo assim?",
+                            isPresented: Binding(get: { nonChatPick != nil }, set: { if !$0 { nonChatPick = nil } }),
+                            titleVisibility: .visible, presenting: nonChatPick) { m in
+            Button("Usar mesmo assim") { vm.selectModel(m.id); app.rememberModel(m.id) }
+            Button("Cancelar", role: .cancel) {}
         }
         #if DEBUG
         .task { await openScreenshotRoute() }
@@ -140,7 +160,8 @@ struct ChatScreen: View {
             await vm.pollRemote()
         }
         .fullScreenCover(isPresented: $showVoice) {
-            VoiceView(app: app, seed: VoiceSeed(chatID: vm.chatID, messages: vm.messages, model: vm.selectedModel))
+            VoiceView(app: app, seed: VoiceSeed(chatID: vm.chatID, messages: vm.messages, model: vm.selectedModel,
+                                                  toolIDs: vm.selectedToolIDs, temporary: vm.temporary))
                 .environment(\.theme, theme)
         }
     }
@@ -161,6 +182,16 @@ struct ChatScreen: View {
     }
     #endif
 
+    /// The bar centres its title and gives it all the width it asks for, so a
+    /// long one ran behind the back button and the buttons on the right
+    /// (walkthrough print, 2026-12-08). Kept clear of the wider side: the
+    /// search + voice pair (about 124 pt from the edge), or voice alone.
+    private var titleWidth: CGFloat {
+        guard screenWidth > 0 else { return .infinity }
+        let side: CGFloat = vm.messages.isEmpty ? 76 : 132
+        return max(140, screenWidth - 2 * side)
+    }
+
     private var modelMenu: some View {
         Menu {
             ForEach(app.chatModels) { m in modelButton(m) }
@@ -175,7 +206,7 @@ struct ChatScreen: View {
                 Section(L("Não conversam")) {
                     ForEach(others, id: \.kind) { group in
                         Menu {
-                            ForEach(group.models) { m in modelButton(m) }
+                            ForEach(group.models) { m in modelButton(m, chats: false) }
                         } label: {
                             Label(L("%@ (%@)", group.kind.title, String(group.models.count)),
                                   systemImage: group.kind.symbol)
@@ -184,19 +215,43 @@ struct ChatScreen: View {
                 }
             }
         } label: {
-            HStack(spacing: 3) {
-                Text(vm.selectedModelName).font(.ody(size: 10))
-                Image(systemName: "chevron.down").font(.system(size: 8))
+            VStack(spacing: 1) {
+                HStack(spacing: 6) {
+                    if vm.temporary {
+                        Image(systemName: "clock.badge.xmark")
+                            .font(.ody(size: 11)).foregroundStyle(theme.accent)
+                    }
+                    // Shrinks a little before it truncates: a long title was cut
+                    // off flat. No width of its own — a fixed 260 pt kept the bar
+                    // from fitting it between its buttons, and it ran under the
+                    // back button (walkthrough, 2026-12-08).
+                    Text(vm.title)
+                        .font(.ody(.headline))
+                        .foregroundStyle(theme.fg).lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .allowsTightening(true)
+                }
+                HStack(spacing: 3) {
+                    Text(vm.selectedModelName).font(.ody(size: 11))
+                    Image(systemName: "chevron.down").font(.system(size: 8))
+                }
+                .foregroundStyle(theme.secondaryText)
             }
-            .foregroundStyle(theme.secondaryText)
+            .frame(maxWidth: titleWidth)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
         }
         .accessibilityLabel(Text("Escolher modelo"))
         .accessibilityIdentifier("chat.modelMenu")
         .accessibilityValue(Text(verbatim: vm.selectedModelName))
     }
 
-    private func modelButton(_ m: OWModel) -> some View {
-        Button { vm.selectModel(m.id); app.rememberModel(m.id) } label: {
+    /// A model listed under "Não conversam" is asked about first: picking one
+    /// silently ended in a provider error, or nothing (UX review, 2026-12-08).
+    private func modelButton(_ m: OWModel, chats: Bool = true) -> some View {
+        Button {
+            if chats { vm.selectModel(m.id); app.rememberModel(m.id) } else { nonChatPick = m }
+        } label: {
             if vm.selectedModel == m.id {
                 Label(aliases.display(m), systemImage: "checkmark")
             } else {
@@ -481,6 +536,13 @@ struct ChatScreen: View {
             Text(app.serverConfig.displayHost)
                 .font(.ody(.footnote))
                 .foregroundStyle(theme.secondaryText)
+            // A temporary chat looked like any other (UX review, 2026-12-08).
+            if vm.temporary {
+                Label("Esta conversa não entra no histórico.", systemImage: "clock.badge.xmark")
+                    .font(.ody(.footnote))
+                    .foregroundStyle(theme.secondaryText)
+                    .accessibilityIdentifier("chat.temporaryNote")
+            }
         }
         .frame(maxWidth: .infinity)
     }
@@ -512,7 +574,7 @@ struct ChatScreen: View {
             .font(.ody(size: 14, weight: .semibold))
             .foregroundStyle(theme.onAccent)
             .padding(.horizontal, 16).padding(.vertical, 9)
-            .background(theme.accent, in: Capsule())
+            .background(theme.accentFill, in: Capsule())
         }
         .buttonStyle(.plain)
         .disabled(vm.summarizing)
@@ -524,6 +586,9 @@ struct ChatScreen: View {
         VStack(spacing: 8) {
             if vm.isStreaming { Divider().overlay(theme.border) }
             if vm.contextOverflow || vm.summarizing { summarizeBar }
+            if let id = speech.speakingID ?? speech.preparingID, vm.messages.contains(where: { $0.id == id }) {
+                playbackBar(preparing: speech.speakingID == nil)
+            }
             HStack(spacing: 8) {
                 toggleChip(system: "globe", label: "Buscar na web", on: $vm.webSearch)
                 // 0.11 only registers workspace tools when the server has plugins
@@ -548,7 +613,10 @@ struct ChatScreen: View {
             HStack(alignment: .bottom, spacing: 8) {
                 attachButton
                 micButton
-                TextField(inputPrompt, text: inputBinding, axis: .vertical)
+                // The placeholder in the theme's secondary text (≥ 4.6:1): the
+                // system's measured 2.45:1 (UX review, 2026-12-08).
+                TextField(inputPrompt, text: inputBinding,
+                          prompt: Text(inputPrompt).foregroundColor(theme.secondaryText), axis: .vertical)
                     .accessibilityIdentifier("composer.field")
                     .font(.ody(.body))
                     .foregroundStyle(theme.fg)
@@ -627,8 +695,61 @@ struct ChatScreen: View {
         } message: { Text(comingSoon ?? "") }
     }
 
+    /// The error, and — when a reply failed — a way to ask for it again right
+    /// there (UX review, 2026-12-08: a reply cut mid-stream left only the error).
+    /// A reply being read aloud: say so above the composer, with a stop that
+    /// does not need finding the lit 🔊 in a long thread (UX review, 2026-12-08).
+    private func playbackBar(preparing: Bool) -> some View {
+        HStack(spacing: 10) {
+            if preparing {
+                ProgressView().controlSize(.small).tint(theme.accent)
+            } else {
+                Image(systemName: "speaker.wave.3.fill")
+                    .symbolEffect(.variableColor.iterative)
+                    .foregroundStyle(theme.accent)
+                    .accessibilityHidden(true)
+            }
+            Text(preparing ? "Preparando voz…" : "Falando…")
+                .font(.ody(.subheadline)).foregroundStyle(theme.fg)
+            Spacer()
+            Button { speech.stop() } label: {
+                Label("Parar", systemImage: "stop.fill")
+                    .font(.ody(.subheadline))
+                    .padding(.horizontal, 14).frame(minHeight: 36)
+                    .background(theme.panel, in: Capsule())
+                    .overlay(Capsule().stroke(theme.border, lineWidth: 1))
+                    .frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .foregroundStyle(theme.fg)
+            .accessibilityIdentifier("chat.playback.stop")
+        }
+        .padding(.horizontal, 14)
+        .background(theme.aiBubble, in: RoundedRectangle(cornerRadius: Radius.control))
+        .overlay(RoundedRectangle(cornerRadius: Radius.control).stroke(theme.border, lineWidth: 1))
+        .padding(.horizontal, 12)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chat.playback")
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+
     private func errorBanner(_ err: String) -> some View {
-        ErrorBanner(message: err) { vm.error = nil; voice.error = nil }
+        VStack(spacing: 6) {
+            ErrorBanner(message: err) { vm.error = nil; voice.error = nil }
+            if vm.error != nil, !vm.isStreaming, let last = vm.messages.last, last.role == .assistant {
+                Button {
+                    vm.error = nil
+                    vm.regenerate(messageID: last.id)
+                } label: {
+                    Label("Tentar novamente", systemImage: "arrow.clockwise")
+                        .font(.ody(size: 13, weight: .semibold))
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 36)
+                        .primaryFill(theme)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("chat.retry")
+            }
+        }
     }
 
     /// Return on a hardware keyboard sends (report from 1.12, iPad); Shift+Return
@@ -704,16 +825,18 @@ struct ChatScreen: View {
     /// The "+" attach menu (print 1).
     private var attachButton: some View {
         Menu {
-            Button { showPhotos = true } label: { Label("Carregar Arquivos", systemImage: "photo.on.rectangle") }
+            // Named for what each one opens, in sentence case: "Carregar Arquivos"
+            // opened the photo library, next to "Anexar arquivos" (UX review, 2026-12-08).
+            Button { showPhotos = true } label: { Label("Fotos", systemImage: "photo.on.rectangle") }
             #if os(iOS)
-            Button { showCamera = true } label: { Label("Capturar", systemImage: "camera") }
+            Button { showCamera = true } label: { Label("Câmera", systemImage: "camera") }
             #endif
+            Button { showDocPicker = true } label: { Label("Arquivos", systemImage: "doc") }
             Divider()
-            Button { showWebInput = true } label: { Label("Anexar Página Web", systemImage: "globe") }
-            Button { showDocPicker = true } label: { Label("Anexar arquivos", systemImage: "doc") }
-            Button { showNotePicker = true } label: { Label("Anexar Notas", systemImage: "note.text") }
-            Button { showKBPicker = true } label: { Label("Anexar Base de Conhecimento", systemImage: "cylinder.split.1x2") }
-            Button { showChatPicker = true } label: { Label("Chats de Referência", systemImage: "clock.arrow.circlepath") }
+            Button { showWebInput = true } label: { Label("Página web", systemImage: "globe") }
+            Button { showNotePicker = true } label: { Label("Notas", systemImage: "note.text") }
+            Button { showKBPicker = true } label: { Label("Base de conhecimento", systemImage: "cylinder.split.1x2") }
+            Button { showChatPicker = true } label: { Label("Conversa de referência", systemImage: "clock.arrow.circlepath") }
             Button { comingSoon = L("Google Drive — em breve.") } label: { Label("Google Drive", systemImage: "externaldrive") }
         } label: {
             Image(systemName: "plus")
@@ -833,7 +956,7 @@ struct ChatScreen: View {
                 .font(.ody(size: 18, weight: .bold))
                 .foregroundStyle(active ? theme.onAccent : theme.secondaryText)
                 .frame(width: 42, height: 42)
-                .background(active ? theme.accent : theme.border, in: Circle())
+                .background(active ? theme.accentFill : theme.border, in: Circle())
         }
         .accessibilityLabel(Text(vm.isStreaming ? "Parar resposta" : "Enviar mensagem"))
         .accessibilityIdentifier(vm.isStreaming ? "composer.stop" : "composer.send")
@@ -857,10 +980,12 @@ struct ChatScreen: View {
             }
             .padding(.horizontal, 10).padding(.vertical, 6)
             .foregroundStyle(on ? theme.onAccent : theme.secondaryText)
-            .background(on ? theme.accent : theme.panel, in: Capsule())
+            .background(on ? theme.accentFill : theme.panel, in: Capsule())
             .overlay(Capsule().stroke(theme.border, lineWidth: on ? 0 : 1))
+            .contentShape(Rectangle().inset(by: -8))
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier("composer.tools")
         .accessibilityAddTraits(on ? .isSelected : [])
     }
 
@@ -877,8 +1002,9 @@ struct ChatScreen: View {
             }
             .padding(.horizontal, 10).padding(.vertical, 6)
             .foregroundStyle(on ? theme.onAccent : theme.secondaryText)
-            .background(on ? theme.accent : theme.panel, in: Capsule())
+            .background(on ? theme.accentFill : theme.panel, in: Capsule())
             .overlay(Capsule().stroke(theme.border, lineWidth: on ? 0 : 1))
+            .contentShape(Rectangle().inset(by: -8))
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("composer.terminal")
@@ -901,8 +1027,9 @@ struct ChatScreen: View {
             }
             .padding(.horizontal, 10).padding(.vertical, 6)
             .foregroundStyle(on.wrappedValue ? theme.onAccent : theme.secondaryText)
-            .background(on.wrappedValue ? theme.accent : theme.panel, in: Capsule())
+            .background(on.wrappedValue ? theme.accentFill : theme.panel, in: Capsule())
             .overlay(Capsule().stroke(theme.border, lineWidth: on.wrappedValue ? 0 : 1))
+            .contentShape(Rectangle().inset(by: -8))
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(on.wrappedValue ? .isSelected : [])

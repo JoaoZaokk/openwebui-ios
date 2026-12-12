@@ -41,7 +41,7 @@ struct ThemePickerView: View {
                 .font(.ody(.headline))
                 .foregroundStyle(theme.fg)
             Spacer()
-            Button("Concluído") { dismiss() }
+            Button("OK") { dismiss() }
                 .font(.ody(.body))
                 .foregroundStyle(theme.accent)
                 .buttonStyle(.plain)
@@ -71,13 +71,6 @@ struct ThemePickerView: View {
             .foregroundStyle(theme.secondaryText)
     }
 
-    /// Brand themes show their own name; the rest are the Odysseus skins.
-    private func brandLabel(_ t: Theme) -> String {
-        let brands: Set<String> = ["claude", "claude_code", "gpt", "codex", "gemini",
-                                    "openwebui", "hermes", "hermes_teal", "hermes_noir"]
-        return brands.contains(t.id) ? t.name : "Odysseus \(t.name)"
-    }
-
     // MARK: - Appearance controls (font / transparency / animated background)
 
     private var controls: some View {
@@ -93,7 +86,12 @@ struct ThemePickerView: View {
                             }
                         }
                     }
+                    .padding(.trailing, 24)
                 }
+                .mask(HStack(spacing: 0) {
+                    Color.black
+                    LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing).frame(width: 28)
+                })
             }
             // Transparency
             Toggle(isOn: Binding(get: { themes.transparency }, set: { themes.transparency = $0 })) {
@@ -129,7 +127,7 @@ struct ThemePickerView: View {
                 .font(labelFont ?? .ody(size: 12))
                 .padding(.horizontal, 12).padding(.vertical, 7)
                 .foregroundStyle(selected ? theme.onAccent : theme.secondaryText)
-                .background(selected ? theme.accent : theme.panel, in: Capsule())
+                .background(selected ? theme.accentFill : theme.panel, in: Capsule())
                 .overlay(Capsule().stroke(theme.border, lineWidth: selected ? 0 : 1))
         }
         .buttonStyle(.plain)
@@ -169,7 +167,7 @@ struct ThemePickerView: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 BrandMark(size: 16, showOI: false)
-                Text(brandLabel(t))
+                Text(verbatim: "Open WebUI")
                     .font(.ody(size: 11, weight: .semibold))
                     .foregroundStyle(t.accent)
                     .lineLimit(1)

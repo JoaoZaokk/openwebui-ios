@@ -58,7 +58,7 @@ struct TerminalPickerSheet: View {
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Pronto") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("OK") { dismiss() } } }
             .onAppear { refreshTrust() }
             .onChange(of: vm.terminalID) { _, _ in refreshTrust() }
         }

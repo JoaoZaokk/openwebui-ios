@@ -90,8 +90,17 @@ struct ChatWallpaperRow: View {
 
     var body: some View {
         PhotosPicker(selection: $item, matching: .images) {
-            Label { Text("Fundo do chat").font(.ody(.body)).foregroundStyle(theme.fg) }
-            icon: { Image(systemName: "photo").foregroundStyle(theme.accent) }
+            HStack {
+                Label { Text("Fundo do chat").font(.ody(.body)).foregroundStyle(theme.fg) }
+                icon: { Image(systemName: "photo").foregroundStyle(theme.accent) }
+                Spacer()
+                // It opens the photo picker: a row without a chevron read as static.
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(theme.secondaryText.opacity(0.7))
+                    .accessibilityHidden(true)
+            }
+            .contentShape(Rectangle())
         }
         .accessibilityIdentifier("settings.chatWallpaper")
         .listRowBackground(theme.panel)

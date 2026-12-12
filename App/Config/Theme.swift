@@ -25,7 +25,11 @@ struct Theme: Equatable, Identifiable {
     /// The base colours as hex, for content drawn outside SwiftUI (charts in a
     /// web view take CSS colours).
     let hex: Hex
-    struct Hex: Equatable { let bg, fg, panel, accent: String }
+    struct Hex: Equatable {
+        let bg, fg, panel, accent: String
+        /// The fill of a primary control (see `accentFill`).
+        var accentFill: String = ""
+    }
 
     var bg: Color
     var fg: Color
@@ -38,6 +42,13 @@ struct Theme: Equatable, Identifiable {
     var secondaryText: Color
     var danger: Color           // semantic error red — never the brand accent
     var onAccent: Color         // text/icon color on accent-filled controls
+    /// Fill of a primary control: the accent, darkened just enough to carry
+    /// white text when that stays close to the brand (at most 30%). The accent
+    /// itself still draws links, icons and tinted text, where the darker tone
+    /// would lose contrast against the background.
+    var accentFill: Color
+    /// Whether `onAccent` is white (for tests and for tinting spinners).
+    var onAccentIsWhite: Bool
 
     /// Build a theme from base colors (+ optional `advanced` overrides for
     /// bubbles) and a brand font.
@@ -54,7 +65,9 @@ struct Theme: Equatable, Identifiable {
         self.backdrop = backdrop
         self.vignette = vignette ?? (dark ? 0.09 : 0.42)
         self.glow = Color(hex: glowHex ?? red)
-        self.hex = Hex(bg: bg, fg: fg, panel: panel, accent: red)
+        let fill = Theme.fillTone(red)
+        self.hex = Hex(bg: bg, fg: fg, panel: panel, accent: red, accentFill: fill)
+        self.accentFill = Color(hex: fill)
         self.bg = Color(hex: bg)
         self.fg = Color(hex: fg)
         self.panel = Color(hex: panel)
@@ -80,9 +93,13 @@ struct Theme: Equatable, Identifiable {
         self.green = Color(hex: dark ? "5fd97a" : "20713f")
         self.danger = Color(hex: dark ? "ffa39a" : "a32b1f")
         // Foreground on accent fills: whichever of white / near-black has the higher
-        // contrast. The old luma < 0.6 cut-off picked white on coral, teal, blue and
-        // red accents at 3.1-3.7:1 (and 1.9:1 on Codex's mint).
-        self.onAccent = Theme.contrast(red, "ffffff") >= Theme.contrast(red, "1a1a1a") ? .white : Color(hex: "1a1a1a")
+        // contrast on the fill. The old luma < 0.6 cut-off picked white on coral,
+        // teal, blue and red accents at 3.1-3.7:1 (and 1.9:1 on Codex's mint). On
+        // the raw accent that was black on blue on the default theme — legible but
+        // heavy (UX review, 2026-12-08); the fill tone makes it white.
+        let white = Theme.contrast(fill, "ffffff") >= Theme.contrast(fill, "1a1a1a")
+        self.onAccentIsWhite = white
+        self.onAccent = white ? .white : Color(hex: "1a1a1a")
     }
 
     // Equality is the synthesized memberwise one, on purpose. It used to compare
@@ -114,34 +131,35 @@ struct Theme: Equatable, Identifiable {
     // MARK: - Catalog (the web's 16 built-in themes, in the same order)
 
     static let all: [Theme] = [
-        // ── Brand skins — each carries the company's typeface ──
+        // ── The first nine: ids kept from when they copied other apps (saved
+        //    preferences point at them); names and marks are the app's own ──
         // Claude (claude.ai): warm cream, terracotta accent (deepened from coral so white on it passes AA), serif.
-        Theme(id: "claude", name: "Claude", bg: "f0eee6", fg: "3d3a34", panel: "ffffff", border: "d6cfbe", red: "ba5937",
+        Theme(id: "claude", name: "Terracotta", bg: "f0eee6", fg: "3d3a34", panel: "ffffff", border: "d6cfbe", red: "ba5937",
               font: .serif, userBubbleBg: "e3ddce", aiBubbleBg: "ffffff"),
         // Claude Code (CLI): near-black warm terminal, coral, mono.
-        Theme(id: "claude_code", name: "Claude Code", bg: "1a1916", fg: "e8e4d8", panel: "232019", border: "3a352b", red: "d97757",
+        Theme(id: "claude_code", name: "Ember", bg: "1a1916", fg: "e8e4d8", panel: "232019", border: "3a352b", red: "d97757",
               font: .mono, userBubbleBg: "2a2620", aiBubbleBg: "1f1d18"),
         // ChatGPT: charcoal, classic teal, Inter-style grotesque sans.
-        Theme(id: "gpt", name: "ChatGPT", bg: "212121", fg: "ececec", panel: "171717", border: "3a3a3a", red: "10a37f",
+        Theme(id: "gpt", name: "Graphite", bg: "212121", fg: "ececec", panel: "171717", border: "3a3a3a", red: "10a37f",
               font: .anthropic, userBubbleBg: "2f2f2f", aiBubbleBg: "171717", vignette: 0.06),
         // Codex: deep black coding surface, neon green, mono.
-        Theme(id: "codex", name: "Codex", bg: "0d0d0d", fg: "d4d4d4", panel: "161616", border: "2a2a2a", red: "00d68f",
+        Theme(id: "codex", name: "Emerald", bg: "0d0d0d", fg: "d4d4d4", panel: "161616", border: "2a2a2a", red: "00d68f",
               font: .mono, userBubbleBg: "1e1e1e", aiBubbleBg: "121212", vignette: 0.075),
         // Gemini: light Google surface, Google blue, rounded (Product-Sans-ish).
-        Theme(id: "gemini", name: "Gemini", bg: "f0f4f9", fg: "1f1f1f", panel: "ffffff", border: "d6e0ee", red: "1a73e8",
+        Theme(id: "gemini", name: "Sky", bg: "f0f4f9", fg: "1f1f1f", panel: "ffffff", border: "d6e0ee", red: "1a73e8",
               font: .rounded, userBubbleBg: "dbe7fc", aiBubbleBg: "ffffff"),
         // Open WebUI (traditional): clean neutral dark, blue accent, sans.
         Theme(id: "openwebui", name: "Open WebUI", bg: "0f0f0f", fg: "ececec", panel: "1a1a1a", border: "2c2c2c", red: "4d7cff",
               font: .sans, userBubbleBg: "1f1f1f", aiBubbleBg: "141414"),
         // Hermes (Nous Portal blue), toned from the raw #0000F2 — tiring as a whole
         // screen — to a Klein blue leaning indigo; near-white, editorial serif + engraving backdrop.
-        Theme(id: "hermes", name: "Hermes", bg: "1220a2", fg: "f5f2ea", panel: "0d1880", border: "3240c8", red: "c2c6ff",
+        Theme(id: "hermes", name: "Indigo", bg: "1220a2", fg: "f5f2ea", panel: "0d1880", border: "3240c8", red: "c2c6ff",
               font: .serif, backdrop: true, userBubbleBg: "1a2cc0", aiBubbleBg: "0d1880"),
         // Hermes Teal: dark teal config surface, mint, serif.
-        Theme(id: "hermes_teal", name: "Hermes Teal", bg: "0d2018", fg: "d8e8d8", panel: "122a1e", border: "2a5540", red: "4fd99a",
+        Theme(id: "hermes_teal", name: "Teal", bg: "0d2018", fg: "d8e8d8", panel: "122a1e", border: "2a5540", red: "4fd99a",
               font: .serif, backdrop: true, userBubbleBg: "1d4234", aiBubbleBg: "15302a"),
         // Hermes Noir: pure black, warm gold, serif.
-        Theme(id: "hermes_noir", name: "Hermes Noir", bg: "000000", fg: "f0f0ee", panel: "0d0d0d", border: "262626", red: "b8a17a",
+        Theme(id: "hermes_noir", name: "Noir", bg: "000000", fg: "f0f0ee", panel: "0d0d0d", border: "262626", red: "b8a17a",
               font: .serif, backdrop: true, userBubbleBg: "222222", aiBubbleBg: "161616"),
 
         // ── Extras ──
@@ -170,6 +188,22 @@ struct Theme: Equatable, Identifiable {
 
     /// WCAG 2.x contrast ratio between two hex colors (1...21).
     static func contrast(_ a: String, _ b: String) -> Double { ratio(channels(a), channels(b)) }
+
+    /// The accent darkened in 3% steps, up to 30%, until white text on it reaches
+    /// 4.5:1. An accent already there is kept; one that would need more (a light
+    /// lavender, a mint) is kept too, and takes dark text instead.
+    static func fillTone(_ accent: String) -> String {
+        if contrast(accent, "ffffff") >= 4.5 { return accent }
+        let c = channels(accent)
+        var f = 0.97
+        while f >= 0.70 {
+            let hex = String(format: "%02x%02x%02x", Int((c.r * f * 255).rounded()),
+                             Int((c.g * f * 255).rounded()), Int((c.b * f * 255).rounded()))
+            if contrast(hex, "ffffff") >= 4.5 { return hex }
+            f -= 0.03
+        }
+        return accent
+    }
 
     /// Lowest fg alpha (0.55...0.9) whose blend keeps 4.6:1 (AA plus a little
     /// margin for rounding) on every surface in `surfaces`. Capped at 0.9 so
@@ -242,7 +276,7 @@ enum AppFontFamily: String, CaseIterable, Identifiable {
     var label: String {
         switch self {
         case .mono: return "Mono"; case .sans: return "Sans"; case .serif: return "Serif"
-        case .rounded: return "Rounded"; case .anthropic: return "Anthropic Sans"
+        case .rounded: return "Rounded"; case .anthropic: return "Inter"
         }
     }
     var design: Font.Design {

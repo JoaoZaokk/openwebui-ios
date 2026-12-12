@@ -145,7 +145,7 @@ struct TerminalFilesView: View {
     }
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
-        ToolbarItem(placement: .confirmationAction) { Button("Pronto") { dismiss() } }
+        ToolbarItem(placement: .confirmationAction) { Button("OK") { dismiss() } }
         ToolbarItem(placement: .primaryAction) {
             Menu {
                 Button { newFolder = true } label: { Label("Nova pasta", systemImage: "folder.badge.plus") }

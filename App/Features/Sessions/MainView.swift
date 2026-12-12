@@ -34,7 +34,19 @@ struct MainView: View {
                 .tag(4)
         }
         .tint(theme.accent)
+        .onReceive(app.$chatRequest.compactMap { $0 }) { _ in tab = 0 }
     }
+}
+
+/// What a new conversation starts with when another screen opens it.
+struct ChatRequest: Hashable, Identifiable {
+    let id = UUID()
+    var model: String?
+    var noteID: String?
+    var knowledge: OWNamedItem?
+    var prompt: String?
+    /// Workspace tools to arm in the new chat.
+    var toolIDs: Set<String>? = nil
 }
 
 /// The chat list (Conversas tab).
@@ -76,6 +88,7 @@ struct ChatListView: View {
         case existing(OWChatSummary)
         case new(temporary: Bool)
         case newIn(folderID: String)
+        case requested(ChatRequest)
     }
 
     private var searching: Bool { !search.trimmingCharacters(in: .whitespaces).isEmpty }
@@ -114,15 +127,16 @@ struct ChatListView: View {
                     Button { showSettings = true } label: { Image(systemName: "gearshape").id(toolbarEpoch) }
                         .accessibilityLabel(Text("Ajustes"))
                 }
-                ToolbarItem(placement: .topBarTrailing) {
+                // The pencil starts a chat in one tap. It used to open a menu,
+                // and Arquivadas hid inside it (UX review, 2026-12-08); the rest
+                // lives under ⋯. A long press on the pencil still offers a
+                // temporary chat.
+                ToolbarItemGroup(placement: .topBarTrailing) {
                     Menu {
-                        Button { path.append(.new(temporary: false)) } label: {
-                            Label("Nova conversa", systemImage: "square.and.pencil")
-                        }
-                        .accessibilityIdentifier("chats.new")
                         Button { path.append(.new(temporary: true)) } label: {
                             Label("Conversa temporária", systemImage: "clock.badge.xmark")
                         }
+                        .accessibilityIdentifier("chats.temporary")
                         Button { newFolderName = ""; creatingFolder = true } label: {
                             Label("Nova pasta", systemImage: "folder.badge.plus")
                         }
@@ -131,11 +145,23 @@ struct ChatListView: View {
                         Button { showArchived = true } label: {
                             Label("Arquivadas", systemImage: "archivebox")
                         }
+                        .accessibilityIdentifier("chats.archived")
+                    } label: {
+                        Image(systemName: "ellipsis.circle").id(toolbarEpoch)
+                    }
+                    .accessibilityLabel(Text("Mais opções"))
+                    .accessibilityIdentifier("chats.moreMenu")
+                    Menu {
+                        Button { path.append(.new(temporary: true)) } label: {
+                            Label("Conversa temporária", systemImage: "clock.badge.xmark")
+                        }
                     } label: {
                         Image(systemName: "square.and.pencil").id(toolbarEpoch)
+                    } primaryAction: {
+                        path.append(.new(temporary: false))
                     }
                     .accessibilityLabel(Text("Nova conversa"))
-                    .accessibilityIdentifier("chats.newMenu")
+                    .accessibilityIdentifier("chats.new")
                 }
             }
             .navigationDestination(for: ChatRoute.self) { route in
@@ -144,6 +170,8 @@ struct ChatListView: View {
                     ChatScreen(app: app, chat: c, onChanged: { Task { await store.load() } })
                 case .new(let temp):
                     ChatScreen(app: app, chat: nil, temporary: temp, onChanged: { Task { await store.load() } })
+                case .requested(let r):
+                    ChatScreen(app: app, chat: nil, request: r, onChanged: { Task { await store.load() } })
                 case .newIn(let folderID):
                     ChatScreen(app: app, chat: nil, folderID: folderID, onChanged: { Task { await store.load() } })
                 }
@@ -249,7 +277,17 @@ struct ChatListView: View {
     private var list: some View {
         List {
             if !searching && !store.folders.isEmpty { foldersSection }
-            ForEach(filtered) { chat in chatRow(chat) }
+            // Fixadas, then Recentes — one undivided list read the same all the
+            // way down (UX review, 2026-12-08). A search stays one list.
+            let pinned = searching ? [] : filtered.filter(\.pinned)
+            if pinned.isEmpty {
+                ForEach(filtered) { chat in chatRow(chat) }
+            } else {
+                Section { ForEach(pinned) { chat in chatRow(chat) } } header: { listHeader("Fixadas") }
+                Section {
+                    ForEach(filtered.filter { !$0.pinned }) { chat in chatRow(chat) }
+                } header: { listHeader("Recentes") }
+            }
             // A row of its own, not `onAppear` on the last chat: List recycles its
             // rows, so that callback also fires on the way back up. This one exists
             // only while there is another page, so it is both the trigger and the
@@ -269,6 +307,11 @@ struct ChatListView: View {
         .onChange(of: search) { _, new in runSearch(new) }
         // ✕ on the field: empty it AND put the field away.
         .searchClearPutsKeyboardAway(search, presented: $searchPresented)
+        // Another screen asked for a conversation: open it here, then clear it.
+        .onReceive(app.$chatRequest.compactMap { $0 }) { r in
+            path = [.requested(r)]
+            app.chatRequest = nil
+        }
         .onChange(of: path) { _, p in
             if !p.isEmpty { searchPresented = false; Keyboard.dismiss() }
         }
@@ -300,9 +343,12 @@ struct ChatListView: View {
             .buttonStyle(.plain)
             .listRowBackground(theme.bg)
             .swipeActions(edge: .trailing) {
+                // Red, by name and colour: the app's tint painted this blue,
+                // the same as Renomear next to it (UX review, 2026-12-08).
                 Button(role: .destructive) { Task { await store.delete(chat) } } label: {
-                    Label("Apagar", systemImage: "trash")
+                    Label("Excluir", systemImage: "trash")
                 }
+                .tint(.red)
                 Button { startRename(chat) } label: {
                     Label("Renomear", systemImage: "pencil")
                 }.tint(theme.accent)
@@ -347,6 +393,7 @@ struct ChatListView: View {
                     Button(role: .destructive) { deletingFolder = f } label: {
                         Label("Excluir pasta", systemImage: "trash")
                     }
+                    .tint(.red)
                 }
                 if open {
                     let inside = store.folderChats[f.id] ?? []
@@ -366,14 +413,24 @@ struct ChatListView: View {
         }
     }
 
+    private func listHeader(_ title: LocalizedStringKey) -> some View {
+        Text(title)
+            .font(.ody(size: 12, weight: .semibold))
+            .foregroundStyle(theme.secondaryText)
+            .textCase(nil)
+    }
+
     private func row(_ chat: OWChatSummary) -> some View {
         HStack(spacing: 10) {
-            if chat.pinned { Image(systemName: "pin.fill").font(.caption2).foregroundStyle(theme.accent) }
             VStack(alignment: .leading, spacing: 2) {
                 Text(chat.title).font(.ody(.subheadline))
                     .foregroundStyle(theme.fg).lineLimit(1)
-                // Full-text match excerpt (only present in search results).
-                if let snip = chat.snippet, !snip.isEmpty {
+                // Full-text match excerpt (only present in search results). A
+                // match on the title came back as the title itself, shown twice
+                // (UX review, 2026-12-08): then the date says more.
+                if let snip = chat.snippet, !snip.isEmpty,
+                   snip.trimmingCharacters(in: .whitespacesAndNewlines)
+                       .caseInsensitiveCompare(chat.title.trimmingCharacters(in: .whitespacesAndNewlines)) != .orderedSame {
                     Text(snip).font(.ody(size: 10))
                         .foregroundStyle(theme.secondaryText).lineLimit(2)
                 } else if let ts = chat.updatedAt {
@@ -382,7 +439,13 @@ struct ChatListView: View {
                 }
             }
             Spacer()
+            // On the right, so every title starts at the same margin; spoken.
+            if chat.pinned {
+                Image(systemName: "pin.fill").font(.caption2).foregroundStyle(theme.accent)
+                    .accessibilityLabel(Text("Fixada"))
+            }
             Image(systemName: "chevron.right").font(.caption2).foregroundStyle(theme.secondaryText.opacity(0.5))
+                .accessibilityHidden(true)
         }
         .padding(.vertical, 4)
         .contentShape(Rectangle())
@@ -413,9 +476,11 @@ struct ChatListView: View {
         Button {
             Task { if let u = await store.shareLink(chat) { shareItem = ShareableURL(url: u) } }
         } label: { Label("Compartilhar", systemImage: "square.and.arrow.up") }
-        Button {
-            Task { await store.unshare(chat) }
-        } label: { Label("Parar de compartilhar", systemImage: "link.badge.minus") }
+        if store.isShared(chat) {
+            Button {
+                Task { await store.unshare(chat) }
+            } label: { Label("Remover link", systemImage: "xmark.circle") }
+        }
         Button {
             Task { if let u = await store.export(chat) { shareItem = ShareableURL(url: u) } }
         } label: { Label("Baixar", systemImage: "arrow.down.doc") }
@@ -424,6 +489,7 @@ struct ChatListView: View {
         Button(role: .destructive) { Task { await store.delete(chat) } } label: {
             Label("Excluir", systemImage: "trash")
         }
+        .tint(.red)
     }
 
     private func startRename(_ chat: OWChatSummary) {
@@ -448,7 +514,7 @@ struct ChatListView: View {
                 Label("Nova conversa", systemImage: "square.and.pencil")
                     .font(.ody(.subheadline))
                     .padding(.horizontal, 16).padding(.vertical, 10)
-                    .background(theme.accent, in: Capsule()).foregroundStyle(theme.onAccent)
+                    .background(theme.accentFill, in: Capsule()).foregroundStyle(theme.onAccent)
             }
         }
     }
@@ -498,8 +564,9 @@ struct ArchivedChatsView: View {
                             .listRowBackground(theme.panel)
                             .swipeActions {
                                 Button(role: .destructive) { remove(c, delete: true) } label: {
-                                    Label("Apagar", systemImage: "trash")
+                                    Label("Excluir", systemImage: "trash")
                                 }
+                                .tint(.red)
                                 Button { remove(c, delete: false) } label: {
                                     Label("Restaurar", systemImage: "tray.and.arrow.up")
                                 }.tint(theme.accent)
@@ -513,7 +580,7 @@ struct ArchivedChatsView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Concluir") { dismiss() }.foregroundStyle(theme.accent)
+                    Button("OK") { dismiss() }.foregroundStyle(theme.accent)
                 }
             }
             .errorBanner(error) { error = nil }

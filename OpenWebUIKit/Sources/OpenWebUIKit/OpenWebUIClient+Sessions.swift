@@ -202,6 +202,10 @@ extension OpenWebUIClient {
     /// Deliberately not `send`: these are the calls that have no session to lose
     /// or are the ones that renew it.
     func post(_ req: URLRequest) async throws -> Data {
+        // The same gate as every other request: ATS is off, so plain HTTP to a
+        // server nobody confirmed stops here. These carried the refresh token,
+        // the MFA code and the PKCE verifier past it (review G12, 2026-12-07).
+        try permit(req)
         do {
             let (data, resp) = try await session.data(for: req)
             if let http = resp as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
@@ -245,6 +249,7 @@ extension OpenWebUIClient {
         req.timeoutInterval = 10
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         req.setValue("Bearer \(access)", forHTTPHeaderField: "Authorization")
+        guard (try? permit(req)) != nil else { return }
         _ = try? await session.data(for: req)
     }
 
@@ -312,6 +317,7 @@ extension OpenWebUIClient {
         req.timeoutInterval = 10
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         req.setValue("Bearer \(c.token)", forHTTPHeaderField: "Authorization")
+        guard let url = req.url, base.permits(url) else { return }
         let session = self.session
         let request = req
         await Task { _ = try? await session.data(for: request) }.value

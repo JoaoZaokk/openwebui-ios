@@ -345,7 +345,7 @@ struct ToolPickerSheet: View {
             }
             .errorBanner(vm.toolsError) { vm.toolsError = nil }
             .navigationTitle("Ferramentas").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Pronto") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("OK") { dismiss() } } }
         }
         .tint(theme.accent)
     }
@@ -403,10 +403,27 @@ struct ImageViewerView: View {
                     }
                     .accessibilityLabel(Text("Fechar"))
                     Spacer()
-                    if uiImage != nil {
+                    if let img = uiImage {
+                        // Share and copy beside save (UX review, 2026-12-08).
+                        ShareLink(item: Image(platformImage: img),
+                                  preview: SharePreview(L("Imagem"), image: Image(platformImage: img))) {
+                            Image(systemName: "square.and.arrow.up")
+                                .font(.title2).foregroundStyle(.white.opacity(0.85))
+                                .frame(minWidth: 44, minHeight: 44)
+                        }
+                        .accessibilityLabel(Text("Compartilhar"))
+                        #if os(iOS)
+                        Button { UIPasteboard.general.image = img } label: {
+                            Image(systemName: "doc.on.doc")
+                                .font(.title2).foregroundStyle(.white.opacity(0.85))
+                                .frame(minWidth: 44, minHeight: 44)
+                        }
+                        .accessibilityLabel(Text("Copiar"))
+                        #endif
                         Button { save() } label: {
                             Image(systemName: saved ? "checkmark.circle.fill" : "square.and.arrow.down")
                                 .font(.title2).foregroundStyle(.white.opacity(0.85))
+                                .frame(minWidth: 44, minHeight: 44)
                         }
                         .accessibilityLabel(Text("Salvar imagem"))
                     }

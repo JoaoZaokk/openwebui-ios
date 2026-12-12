@@ -17,6 +17,8 @@ struct LoginView: View {
     /// LDAP takes a directory username, not an email, so the form has to say which
     /// credential it is asking for.
     @State private var usingLDAP = false
+    /// The eye beside Senha: read back what was typed.
+    @State private var showsPassword = false
     @FocusState private var focus: Field?
 
     enum Field { case email, pass }
@@ -56,11 +58,26 @@ struct LoginView: View {
                     Text("Open WebUI")
                         .font(.ody(.largeTitle).weight(.semibold))
                         .foregroundStyle(theme.fg)
-                    Text(serverLabel)
-                        .font(.ody(.footnote))
-                        .foregroundStyle(ServerConfig.isConfigured ? theme.secondaryText : theme.accent)
-                        .onTapGesture { showServerSheet = true }
-                        .accessibilityIdentifier("login.server")
+                        .accessibilityAddTraits(.isHeader)
+                    // Step one of a self-hosted app: a button that looks like one
+                    // (UX review: a 15 pt grey line exposed as static text).
+                    Button { showServerSheet = true } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "server.rack").font(.system(size: 12))
+                            Text(verbatim: serverLabel).font(.ody(.footnote)).lineLimit(1)
+                            Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
+                        }
+                        .foregroundStyle(ServerConfig.isConfigured ? theme.fg : theme.accent)
+                        .padding(.horizontal, 14).frame(minHeight: 36)
+                        .background(theme.panel, in: Capsule())
+                        .overlay(Capsule().stroke(ServerConfig.isConfigured ? theme.border : theme.accent, lineWidth: 1))
+                        .frame(minHeight: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text("Servidor"))
+                    .accessibilityValue(Text(verbatim: serverLabel))
+                    .accessibilityHint(Text("Muda o servidor Open WebUI"))
+                    .accessibilityIdentifier("login.server")
                     if let why = app.serverProbeError, ServerConfig.isConfigured {
                         Text(why)
                             .font(.ody(.footnote))
@@ -87,7 +104,8 @@ struct LoginView: View {
                 } else {
                     if passwordAvailable || usingLDAP {
                         VStack(spacing: 14) {
-                            field(title: usingLDAP ? "Usuário" : "Email", text: $email, field: .email)
+                            field(title: usingLDAP ? "Usuário" : "E-mail", text: $email, field: .email,
+                                  placeholder: usingLDAP ? "usuario" : "nome@exemplo.com")
                                 .textContentType(usingLDAP ? .username : .emailAddress)
                                 .keyboardType(usingLDAP ? .default : .emailAddress)
                                 .textInputAutocapitalization(.never)
@@ -118,11 +136,9 @@ struct LoginView: View {
                             }
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 14)
-                            .background(theme.accent, in: RoundedRectangle(cornerRadius: Radius.control))
-                            .foregroundStyle(theme.onAccent)
+                            .primaryFill(theme, enabled: canSubmit)
                         }
                         .disabled(!canSubmit)
-                        .opacity(canSubmit ? 1 : 0.6)
                         .accessibilityIdentifier("login.submit")
                     }
 
@@ -220,10 +236,9 @@ struct LoginView: View {
     }
 
     private var serverLabel: String {
-        guard ServerConfig.isConfigured else { return L("Toque para definir seu servidor  ›") }
+        guard ServerConfig.isConfigured else { return L("Definir servidor") }
         let url = app.serverConfig.baseURL
-        let label = url.host.map { host in url.port.map { "\(host):\($0)" } ?? host } ?? url.absoluteString
-        return label + "  ›"
+        return url.host.map { host in url.port.map { "\(host):\($0)" } ?? host } ?? url.absoluteString
     }
 
     private var canSubmit: Bool {
@@ -258,13 +273,18 @@ struct LoginView: View {
         .accessibilityIdentifier(id ?? "")
     }
 
+    /// The caption above is for the eye; VoiceOver gets the same name on the
+    /// field itself (it read two unrelated elements: "Email", then a nameless field).
     @ViewBuilder
-    private func field(title: String, text: Binding<String>, field: Field) -> some View {
+    private func field(title: String, text: Binding<String>, field: Field, placeholder: String) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(LocalizedStringKey(title)).font(.ody(.caption)).foregroundStyle(theme.secondaryText)
-            TextField("", text: text)
+                .accessibilityHidden(true)
+            TextField(LocalizedStringKey(title), text: text,
+                      prompt: Text(verbatim: placeholder).foregroundColor(theme.secondaryText))
                 .focused($focus, equals: field)
                 .styledInput(theme)
+                .accessibilityLabel(Text(LocalizedStringKey(title)))
                 .accessibilityIdentifier("login.\(field)")
         }
     }
@@ -273,11 +293,38 @@ struct LoginView: View {
     private func secureField(title: String, text: Binding<String>, field: Field) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(LocalizedStringKey(title)).font(.ody(.caption)).foregroundStyle(theme.secondaryText)
-            SecureField("", text: text)
+                .accessibilityHidden(true)
+            HStack(spacing: 0) {
+                Group {
+                    if showsPassword {
+                        TextField(LocalizedStringKey(title), text: text,
+                                  prompt: Text("Sua senha").foregroundColor(theme.secondaryText))
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    } else {
+                        SecureField(LocalizedStringKey(title), text: text,
+                                    prompt: Text("Sua senha").foregroundColor(theme.secondaryText))
+                    }
+                }
                 .textContentType(.password)
                 .focused($focus, equals: field)
-                .styledInput(theme)
+                .accessibilityLabel(Text(LocalizedStringKey(title)))
                 .accessibilityIdentifier("login.\(field)")
+                Button { showsPassword.toggle() } label: {
+                    Image(systemName: showsPassword ? "eye.slash" : "eye")
+                        .foregroundStyle(theme.secondaryText)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(showsPassword ? "Ocultar senha" : "Mostrar senha"))
+                .accessibilityIdentifier("login.showPassword")
+            }
+            .font(.ody(.body))
+            .foregroundStyle(theme.fg)
+            .padding(.leading, 14).padding(.vertical, 1)
+            .background(theme.panel, in: RoundedRectangle(cornerRadius: Radius.control))
+            .overlay(RoundedRectangle(cornerRadius: Radius.control).stroke(theme.border, lineWidth: 1))
         }
     }
 }

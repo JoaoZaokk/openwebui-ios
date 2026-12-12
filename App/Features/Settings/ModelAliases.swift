@@ -85,7 +85,8 @@ struct ModelNamesView: View {
 
     private func row(_ m: OWModel) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            TextField(m.shortName, text: binding(for: m.id))
+            TextField(m.shortName, text: binding(for: m.id),
+                      prompt: Text(verbatim: m.shortName).foregroundColor(theme.secondaryText))
                 .font(.ody(.body))
                 .foregroundStyle(theme.fg)
                 .textInputAutocapitalization(.never)

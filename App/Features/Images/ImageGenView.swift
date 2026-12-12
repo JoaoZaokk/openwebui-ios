@@ -88,6 +88,26 @@ final class ImageGenStore: ObservableObject {
         }
     }
 
+    /// The prompt as it was before "Melhorar com IA" rewrote it — one tap back.
+    @Published var promptBeforeImprove: String?
+
+    /// One field, one button: the model rewrites the prompt in place. There were
+    /// two fields — an idea for the assistant above, the real prompt below — and
+    /// people typed in the first and found Gerar disabled (UX review, 2026-12-08).
+    func improvePrompt() async {
+        let idea = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !idea.isEmpty else { return }
+        helperIdea = idea
+        let before = prompt
+        await improve()
+        let t = helperResult.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !t.isEmpty, error == nil { promptBeforeImprove = before; prompt = t }
+    }
+
+    func undoImprove() {
+        if let p = promptBeforeImprove { prompt = p; promptBeforeImprove = nil }
+    }
+
     /// Push the AI's prompt into the actual image-prompt field.
     func usePrompt() {
         let t = helperResult.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -156,18 +176,23 @@ struct ImageGenView: View {
         NavigationStack {
             ZStack {
                 ThemeCanvas()
+                ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
-                        helperSection
                         promptField
                         controls
                         generateButton
-                        results
+                        results.id("results")
                     }
                     .padding(16)
                     .readableColumn()
                 }
+                // The new picture was born under the tab bar, below the fold.
+                .onChange(of: store.images.count) { old, new in
+                    if new > old { withAnimation { proxy.scrollTo("results", anchor: .top) } }
+                }
                 .scrollDismissesKeyboard(.interactively)
+                }
                 // Above the content, not inside it: inline, the reason scrolled
                 // away with the results and a failed model load left an empty
                 // picker with nothing to explain it.
@@ -183,13 +208,9 @@ struct ImageGenView: View {
                     }
                     .accessibilityLabel(Text("Histórico"))
                 }
-                // Keyboard-accessory "Concluído" (the ergonomic spot, on device).
-                ToolbarItemGroup(placement: .keyboard) {
-                    Spacer()
-                    Button("Concluído") { hideKeyboard() }.foregroundStyle(theme.accent)
-                }
-                // Nav-bar fallback shown while editing — the fields are multi-line
-                // (Return = newline) so this guarantees a tap-to-dismiss affordance.
+                // One "Concluído", in the bar while editing — the fields are
+                // multi-line (Return = newline). A second one rode on the keyboard
+                // at the same time, over the model picker (UX review, 2026-12-08).
                 ToolbarItem(placement: .topBarTrailing) {
                     if editing {
                         Button("Concluído") { hideKeyboard() }
@@ -229,79 +250,68 @@ struct ImageGenView: View {
 
     // The AI prompt helper: describe an idea → an LLM returns a polished prompt →
     // the ↑ button drops it into the real image-prompt field below.
-    private var helperSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+    private var promptField: some View {
+        VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Label("Assistente de prompt (IA)", systemImage: "wand.and.stars")
-                    .font(.ody(size: 11)).foregroundStyle(theme.secondaryText)
+                Text("PROMPT").font(.ody(size: 10)).foregroundStyle(theme.secondaryText)
                 Spacer()
+                // The model that improves the prompt, where it is used.
                 if !store.llmModels.isEmpty {
                     Menu {
-                        ForEach(store.llmModels) { m in Button(m.shortName) { store.helperModel = m.id } }
+                        ForEach(store.llmModels) { m in
+                            Button { store.helperModel = m.id } label: {
+                                if store.helperModel == m.id { Label(m.shortName, systemImage: "checkmark") }
+                                else { Text(verbatim: m.shortName) }
+                            }
+                        }
                     } label: {
                         HStack(spacing: 3) {
+                            Image(systemName: "wand.and.stars").font(.system(size: 10))
                             Text(store.llmModels.first { $0.id == store.helperModel }?.shortName ?? "Modelo")
-                                .font(.ody(size: 10)).lineLimit(1)
+                                .font(.ody(size: 11)).lineLimit(1)
                             Image(systemName: "chevron.up.chevron.down").font(.system(size: 8))
-                        }.foregroundStyle(theme.accent).frame(maxWidth: 130, alignment: .trailing)
+                        }
+                        .foregroundStyle(theme.accent).frame(maxWidth: 160, alignment: .trailing)
+                        .frame(minHeight: 44).contentShape(Rectangle())
                     }
+                    .accessibilityLabel(Text("Modelo do assistente"))
                 }
             }
-            TextField("Descreva sua ideia em palavras simples…", text: $store.helperIdea, axis: .vertical)
-                .font(.ody(.subheadline)).foregroundStyle(theme.fg)
-                .focused($ideaFocused)
-                .lineLimit(1...4)
-                .padding(10)
-                .background(theme.bg.opacity(0.5), in: RoundedRectangle(cornerRadius: Radius.control))
-                .overlay(RoundedRectangle(cornerRadius: Radius.control).stroke(theme.border, lineWidth: 1))
-
-            Button {
-                promptFocused = false
-                Task { await store.improve() }
-            } label: {
-                HStack(spacing: 6) {
-                    if store.helping { ProgressView().controlSize(.small).tint(theme.accent) }
-                    Text(LocalizedStringKey(store.helping ? "Pensando…" : "Melhorar com IA"))
-                        .font(.ody(.subheadline))
-                    Image(systemName: "sparkles").font(.system(size: 12))
-                }
-                .frame(maxWidth: .infinity).padding(.vertical, 10)
-                .foregroundStyle(theme.accent)
-                .overlay(RoundedRectangle(cornerRadius: Radius.control).stroke(theme.accent, lineWidth: 1))
-            }
-            .disabled(store.helping || store.helperIdea.trimmingCharacters(in: .whitespaces).isEmpty)
-
-            if !store.helperResult.isEmpty {
-                HStack(alignment: .top, spacing: 8) {
-                    Text(store.helperResult)
-                        .font(.ody(size: 12)).foregroundStyle(theme.fg)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Button { store.usePrompt() } label: {
-                        Image(systemName: "arrow.up.circle.fill")
-                            .font(.system(size: 28)).foregroundStyle(theme.accent)
-                    }
-                    .accessibilityLabel(Text("Usar prompt"))
-                }
-                .padding(10)
-                .background(theme.bg.opacity(0.5), in: RoundedRectangle(cornerRadius: Radius.control))
-                .overlay(RoundedRectangle(cornerRadius: Radius.control).stroke(theme.accent.opacity(0.4), lineWidth: 1))
-            }
-        }
-        .padding(14)
-        .background(theme.panel.opacity(0.4), in: RoundedRectangle(cornerRadius: Radius.control))
-        .overlay(RoundedRectangle(cornerRadius: Radius.control).stroke(theme.border, lineWidth: 1))
-    }
-
-    private var promptField: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("PROMPT").font(.ody(size: 10)).foregroundStyle(theme.secondaryText)
-            TextField("Descreva a imagem…", text: $store.prompt, axis: .vertical)
+            TextField("Descreva a imagem…", text: $store.prompt,
+                      prompt: Text("Descreva a imagem…").foregroundColor(theme.secondaryText), axis: .vertical)
                 .font(.ody(.body)).foregroundStyle(theme.fg)
-                .focused($promptFocused).lineLimit(2...6)
+                .focused($promptFocused).lineLimit(2...8)
                 .padding(12)
                 .background(theme.panel, in: RoundedRectangle(cornerRadius: Radius.control))
                 .overlay(RoundedRectangle(cornerRadius: Radius.control).stroke(theme.border, lineWidth: 1))
+                .accessibilityIdentifier("image.prompt")
+            HStack(spacing: 10) {
+                Button {
+                    hideKeyboard()
+                    Task { await store.improvePrompt() }
+                } label: {
+                    HStack(spacing: 6) {
+                        if store.helping { ProgressView().controlSize(.small).tint(theme.accent) }
+                        Text(LocalizedStringKey(store.helping ? "Pensando…" : "Melhorar com IA"))
+                            .font(.ody(.subheadline))
+                        Image(systemName: "sparkles").font(.system(size: 12))
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .foregroundStyle(theme.accent)
+                    .overlay(RoundedRectangle(cornerRadius: Radius.control).stroke(theme.accent, lineWidth: 1))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(store.helping || store.prompt.trimmingCharacters(in: .whitespaces).isEmpty
+                          || store.helperModel == nil)
+                .accessibilityIdentifier("image.improve")
+                if store.promptBeforeImprove != nil && !store.helping {
+                    Button("Desfazer") { store.undoImprove() }
+                        .font(.ody(.subheadline))
+                        .frame(minHeight: 44)
+                        .accessibilityIdentifier("image.undoImprove")
+                }
+            }
         }
     }
 
@@ -312,14 +322,18 @@ struct ImageGenView: View {
                 Spacer()
                 Menu {
                     ForEach(store.sizes, id: \.self) { s in
-                        Button(s) { store.size = s }
+                        Button { store.size = s } label: {
+                            if store.size == s { Label(s, systemImage: "checkmark") } else { Text(verbatim: s) }
+                        }
                     }
                 } label: {
                     HStack(spacing: 4) {
                         Text(store.size).font(.ody(.subheadline))
                         Image(systemName: "chevron.up.chevron.down").font(.system(size: 10))
                     }.foregroundStyle(theme.accent)
+                    .frame(minHeight: 44).contentShape(Rectangle())
                 }
+                .accessibilityLabel(Text("Tamanho"))
             }
             Divider().overlay(theme.border)
             HStack {
@@ -328,6 +342,8 @@ struct ImageGenView: View {
                 Stepper("\(store.steps)", value: $store.steps, in: 1...60)
                     .font(.ody(.subheadline)).foregroundStyle(theme.fg)
                     .fixedSize()
+                    .accessibilityLabel(Text("Passos"))
+                    .accessibilityValue(Text(verbatim: "\(store.steps)"))
             }
             if !store.models.isEmpty {
                 Divider().overlay(theme.border)
@@ -335,15 +351,25 @@ struct ImageGenView: View {
                     Text("Modelo").font(.ody(.subheadline)).foregroundStyle(theme.fg)
                     Spacer()
                     Menu {
-                        Button("Padrão do servidor") { store.selectedModel = nil }
-                        ForEach(store.models) { m in Button(m.name) { store.selectedModel = m.id } }
+                        Button { store.selectedModel = nil } label: {
+                            if store.selectedModel == nil { Label("Padrão do servidor", systemImage: "checkmark") }
+                            else { Text("Padrão do servidor") }
+                        }
+                        ForEach(store.models) { m in
+                            Button { store.selectedModel = m.id } label: {
+                                if store.selectedModel == m.id { Label(m.name, systemImage: "checkmark") }
+                                else { Text(verbatim: m.name) }
+                            }
+                        }
                     } label: {
                         HStack(spacing: 4) {
                             Text(store.selectedModel.flatMap { id in store.models.first { $0.id == id }?.name } ?? L("Padrão"))
                                 .font(.ody(size: 12)).lineLimit(1)
                             Image(systemName: "chevron.up.chevron.down").font(.system(size: 10))
                         }.foregroundStyle(theme.accent).frame(maxWidth: 160, alignment: .trailing)
+                        .frame(minHeight: 44).contentShape(Rectangle())
                     }
+                    .accessibilityLabel(Text("Modelo"))
                 }
             }
         }
@@ -364,10 +390,9 @@ struct ImageGenView: View {
                 Image(systemName: "sparkles")
             }
             .frame(maxWidth: .infinity).padding(.vertical, 14)
-            .background(theme.accent, in: RoundedRectangle(cornerRadius: Radius.control)).foregroundStyle(theme.onAccent)
+            .primaryFill(theme, enabled: !store.prompt.trimmingCharacters(in: .whitespaces).isEmpty || store.generating)
         }
         .disabled(store.generating || store.prompt.trimmingCharacters(in: .whitespaces).isEmpty)
-        .opacity(store.generating || store.prompt.trimmingCharacters(in: .whitespaces).isEmpty ? 0.6 : 1)
     }
 
     @ViewBuilder private var results: some View {
@@ -383,12 +408,25 @@ struct ImageGenView: View {
                         .overlay(RoundedRectangle(cornerRadius: Radius.control).stroke(theme.hairline, lineWidth: 1))
                 }
                 .buttonStyle(.plain)
-                Button {
-                    owSaveImage(img)
-                } label: {
-                    Label("Salvar na galeria", systemImage: "square.and.arrow.down")
-                        .font(.ody(.subheadline)).foregroundStyle(theme.accent)
+                .accessibilityLabel(Text(verbatim: store.prompt.isEmpty ? L("Imagem gerada") : store.prompt))
+                .accessibilityIdentifier("image.result")
+                HStack(spacing: 18) {
+                    Button { owSaveImage(img) } label: {
+                        Label("Salvar na galeria", systemImage: "square.and.arrow.down")
+                    }
+                    ShareLink(item: Image(platformImage: img),
+                              preview: SharePreview(L("Imagem"), image: Image(platformImage: img))) {
+                        Label("Compartilhar", systemImage: "square.and.arrow.up")
+                    }
+                    #if os(iOS)
+                    Button { UIPasteboard.general.image = img } label: {
+                        Label("Copiar", systemImage: "doc.on.doc")
+                    }
+                    #endif
                 }
+                .font(.ody(.subheadline)).foregroundStyle(theme.accent)
+                .labelStyle(.titleAndIcon)
+                .frame(minHeight: 44)
             }
             .padding(.top, 4)
         }
@@ -402,6 +440,7 @@ struct GenHistorySheet: View {
     @Environment(\.theme) private var theme
     @Environment(\.dismiss) private var dismiss
     @State private var viewer: ImageGenView.ViewerItem?
+    @State private var confirmingClear = false
 
     var body: some View {
         NavigationStack {
@@ -445,8 +484,17 @@ struct GenHistorySheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     if !store.history.isEmpty {
-                        Button("Limpar histórico") { store.history.removeAll() }
+                        // Destructive, so red and asked first: it was a blue button
+                        // that wiped the list at once (UX review, 2026-12-08).
+                        Button("Limpar histórico", role: .destructive) { confirmingClear = true }
                             .font(.ody(size: 12))
+                            .tint(.red)
+                            .foregroundStyle(.red)
+                            .confirmationDialog("Limpar o histórico de imagens deste aparelho?",
+                                                isPresented: $confirmingClear, titleVisibility: .visible) {
+                                Button("Limpar histórico", role: .destructive) { store.history.removeAll() }
+                                Button("Cancelar", role: .cancel) {}
+                            }
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) { Button("OK") { dismiss() } }

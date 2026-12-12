@@ -1,4 +1,5 @@
 import SwiftUI
+import MarkdownUI
 import OpenWebUIKit
 #if os(iOS)
 import UIKit
@@ -66,7 +67,11 @@ struct NotesView: View {
     }
 
     /// Identifiable wrapper for the editor sheet (nil note = new).
-    struct NoteEdit: Identifiable { let id = UUID(); var note: OWNote? }
+    struct NoteEdit: Identifiable, Hashable {
+        let id = UUID(); var note: OWNote?
+        static func == (a: NoteEdit, b: NoteEdit) -> Bool { a.id == b.id }
+        func hash(into h: inout Hasher) { h.combine(id) }
+    }
 
     var body: some View {
         NavigationStack {
@@ -108,8 +113,12 @@ struct NotesView: View {
             .refreshable { await store.load() }
             .searchable(text: $query, isPresented: $searchPresented, prompt: "Buscar notas")
             .searchClearPutsKeyboardAway(query, presented: $searchPresented)
-            .sheet(item: $editing, onDismiss: { Task { await store.load() } }) { e in
-                NoteEditorView(client: app.client, note: e.note)
+            // Opened by push, read first, edited on demand — a modal Cancelar /
+            // Salvar sheet was the only way into a note (UX review, 2026-12-08).
+            .navigationDestination(item: $editing) { e in
+                NoteEditorView(client: app.client, note: e.note, embedded: true,
+                               onClose: { Task { await store.load() } },
+                               useInChat: { id in app.chatRequest = ChatRequest(noteID: id) })
             }
         }
         .tint(theme.accent)
@@ -125,21 +134,31 @@ struct NotesView: View {
     }
 
     private var list: some View {
-        List {
-            ForEach(store.notes.filter { $0.matches(query) }) { note in
+        let shown = store.notes.filter { $0.matches(query) }
+        return List {
+            ForEach(shown) { note in
                 Button { open(note) } label: { row(note) }
                     .buttonStyle(.plain)
                     .listRowBackground(theme.bg)
                     .swipeActions(edge: .trailing) {
                         Button(role: .destructive) { Task { await store.delete(note) } } label: {
-                            Label("Apagar", systemImage: "trash")
+                            Label("Excluir", systemImage: "trash")
                         }
+                        .tint(.red)
                     }
             }
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .readableColumn()
+        // A search with no match left a blank screen (UX review, 2026-12-08).
+        .overlay {
+            if shown.isEmpty && !query.trimmingCharacters(in: .whitespaces).isEmpty {
+                Text("Nenhuma nota encontrada")
+                    .font(.ody(.subheadline)).foregroundStyle(theme.secondaryText)
+                    .accessibilityIdentifier("notes.noMatch")
+            }
+        }
     }
 
     private func row(_ note: OWNote) -> some View {
@@ -182,7 +201,7 @@ struct NotesView: View {
                 Label("Nova nota", systemImage: "square.and.pencil")
                     .font(.ody(.subheadline))
                     .padding(.horizontal, 16).padding(.vertical, 10)
-                    .background(theme.accent, in: Capsule()).foregroundStyle(theme.onAccent)
+                    .background(theme.accentFill, in: Capsule()).foregroundStyle(theme.onAccent)
             }
         }
     }
@@ -206,6 +225,10 @@ struct NotesView: View {
 struct NoteEditorView: View {
     let client: OpenWebUIClient
     let note: OWNote?
+    /// Pushed in the Notas stack (no stack of its own, no Cancelar: back saves).
+    var embedded = false
+    var onClose: () -> Void = {}
+    var useInChat: ((String) -> Void)? = nil
     @Environment(\.theme) private var theme
     @Environment(\.dismiss) private var dismiss
 
@@ -221,14 +244,26 @@ struct NoteEditorView: View {
     @State private var saving = false
     @State private var error: String?
     @FocusState private var bodyFocused: Bool
+    /// An existing note opens to read, rendered; a new one to write.
+    @State private var reading: Bool
+    /// What the server has, to tell whether leaving should save.
+    @State private var savedTitle = ""
+    @State private var savedMarkdown = ""
 
-    init(client: OpenWebUIClient, note: OWNote?) {
+    init(client: OpenWebUIClient, note: OWNote?, embedded: Bool = false,
+         onClose: @escaping () -> Void = {}, useInChat: ((String) -> Void)? = nil) {
         self.client = client
         self.note = note
+        self.embedded = embedded
+        self.onClose = onClose
+        self.useInChat = useInChat
         // Only the title is safe to carry over from the list; the body is cut.
         _title = State(initialValue: note?.title ?? "")
         _fetching = State(initialValue: note != nil)
+        _reading = State(initialValue: note != nil)
     }
+
+    private var changed: Bool { title != savedTitle || markdown != savedMarkdown }
 
     /// A new note is ready at once; an existing one only once its whole body has
     /// arrived. Nothing may be typed or saved before that.
@@ -240,11 +275,24 @@ struct NoteEditorView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        if embedded {
+            screen
+                .onDisappear {
+                    // Back saves, the way Notes apps do; nothing changed, nothing sent.
+                    if changed && canSave { Task { await save(closing: false); onClose() } } else { onClose() }
+                }
+        } else {
+            NavigationStack { screen }
+        }
+    }
+
+    private var screen: some View {
             ZStack {
                 ThemeCanvas()
                 VStack(spacing: 0) {
-                    if ready {
+                    if ready && reading {
+                        readView
+                    } else if ready {
                         fields
                     } else {
                         // Fetching, or the fetch failed — and then there is
@@ -260,25 +308,79 @@ struct NoteEditorView: View {
                     }
                 }
             }
-            .navigationTitle(LocalizedStringKey(note == nil ? "Nova nota" : "Editar nota"))
+            .navigationTitle(LocalizedStringKey(note == nil ? "Nova nota" : (reading ? "Nota" : "Editar nota")))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancelar") { dismiss() } }
+                if !embedded {
+                    ToolbarItem(placement: .cancellationAction) { Button("Cancelar") { dismiss() } }
+                }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if ready, reading {
+                        if let id = full?.id, let useInChat {
+                            Button { useInChat(id) } label: { Image(systemName: "bubble.left.and.text.bubble.right") }
+                                .accessibilityLabel(Text("Usar no chat"))
+                                .accessibilityIdentifier("note.useInChat")
+                        }
+                        Button("Editar") { reading = false; bodyFocused = true }
+                            .accessibilityIdentifier("note.edit")
+                    } else {
+                        if note != nil {
+                            Button("Ler") { reading = true; bodyFocused = false }
+                                .accessibilityIdentifier("note.read")
+                        }
+                        Button(LocalizedStringKey(saving ? "Salvando…" : "Salvar")) { Task { await save() } }
+                            .disabled(!canSave || saving)
+                    }
+                }
                 #if os(iOS)
-                ToolbarItem(placement: .primaryAction) {
-                    Button { toggleFind() } label: { Image(systemName: "magnifyingglass") }
-                        .accessibilityLabel(Text("Buscar na nota"))
+                // Formatting at hand while writing, and find — away from Salvar,
+                // and only with something to find (UX review, 2026-12-08).
+                ToolbarItemGroup(placement: .keyboard) {
+                    Button { insert("\n# ") } label: { Image(systemName: "textformat.size") }
+                        .accessibilityLabel(Text("Título"))
+                    Button { insert("\n- ") } label: { Image(systemName: "list.bullet") }
+                        .accessibilityLabel(Text("Lista"))
+                    Button { insert("\n- [ ] ") } label: { Image(systemName: "checklist") }
+                        .accessibilityLabel(Text("Checklist"))
+                    Button { insert("****", back: 2) } label: { Image(systemName: "bold") }
+                        .accessibilityLabel(Text("Negrito"))
+                    Spacer()
+                    if !markdown.isEmpty {
+                        Button { toggleFind() } label: { Image(systemName: "magnifyingglass") }
+                            .accessibilityLabel(Text("Buscar na nota"))
+                    }
                 }
                 #endif
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(LocalizedStringKey(saving ? "Salvando…" : "Salvar")) { Task { await save() } }
-                        .disabled(!canSave || saving)
-                }
             }
             .task { await fetch() }
             .background(theme.bg)
+            .tint(theme.accent)
+    }
+
+    /// The note as it reads: title and rendered Markdown, selectable.
+    private var readView: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(title.isEmpty ? L("Sem título") : title)
+                    .font(.ody(.title3).weight(.semibold))
+                    .foregroundStyle(theme.fg)
+                Markdown(markdown)
+                    .markdownSoftBreakMode(.lineBreak)
+                    .markdownTextStyle { ForegroundColor(theme.fg) }
+                    .textSelection(.enabled)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(16)
         }
-        .tint(theme.accent)
+        .accessibilityIdentifier("note.reader")
+    }
+
+    /// Adds a Markdown mark at the end of the body (SwiftUI's editor on iOS 17
+    /// gives no cursor); `back` is how much of the mark goes after the caret.
+    private func insert(_ mark: String, back: Int = 0) {
+        markdown += (markdown.isEmpty ? String(mark.drop(while: { $0 == "\n" })) : mark)
+        _ = back
+        bodyFocused = true
     }
 
     private var fields: some View {
@@ -329,6 +431,8 @@ struct NoteEditorView: View {
             let whole = try await client.note(note.id)
             title = whole.title
             markdown = whole.markdown
+            savedTitle = whole.title
+            savedMarkdown = whole.markdown
             full = whole
             error = nil
         } catch is CancellationError {
@@ -339,7 +443,7 @@ struct NoteEditorView: View {
         }
     }
 
-    private func save() async {
+    private func save(closing: Bool = true) async {
         guard canSave else { return }
         saving = true; error = nil
         defer { saving = false }
@@ -351,7 +455,9 @@ struct NoteEditorView: View {
             } else {
                 try await client.createNote(title: finalTitle, markdown: markdown)
             }
-            dismiss()
+            savedTitle = title; savedMarkdown = markdown
+            // Pushed, Salvar keeps the note open and goes back to reading it.
+            if embedded && closing && note != nil { reading = true } else if closing { dismiss() }
         } catch {
             self.error = OWFailure.msg(error)
         }

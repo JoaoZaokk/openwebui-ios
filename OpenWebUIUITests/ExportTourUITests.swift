@@ -27,10 +27,8 @@ final class ExportTourUITests: XCTestCase {
     // MARK: - Helpers
 
     private var lang: (String, String) {
-        switch ProcessInfo.processInfo.environment["OW_LANG"] ?? "pt-BR" {
-        case "en-US": return ("en", "en_US")
-        default: return ("pt-BR", "pt_BR")
-        }
+        ScriptedFlowUITests.storeLanguages[ProcessInfo.processInfo.environment["OW_LANG"] ?? "pt-BR"]
+            ?? ("pt-BR", "pt_BR")
     }
 
     private func launch(_ route: String = "list") {
@@ -139,8 +137,8 @@ final class ExportTourUITests: XCTestCase {
 
     @discardableResult
     private func newMenu() -> Bool {
-        let b = app.buttons["chats.newMenu"]
-        guard b.waitForExistence(timeout: 4) else { note("chats.newMenu"); return false }
+        let b = app.buttons["chats.moreMenu"]
+        guard b.waitForExistence(timeout: 4) else { note("chats.moreMenu"); return false }
         b.tap(); settle(1); return true
     }
 
@@ -198,7 +196,7 @@ final class ExportTourUITests: XCTestCase {
             back()
         }
 
-        if newMenu(), tap("chats.new") {
+        if tap("chats.new") {
             settle(1)
             snap("conversas-11-nova")
             back()
@@ -269,7 +267,7 @@ final class ExportTourUITests: XCTestCase {
         settle(3)
 
         let speak = app.buttons.matching(identifier: "message.speak")
-        if speak.count >= 2 {
+        if speak.count >= 1 {
             speak.element(boundBy: speak.count - 1).tap(); settle(1.5)
             snap("chat-13-lendo-em-voz-alta")
             speak.element(boundBy: speak.count - 1).tap(); settle(1)

@@ -349,6 +349,26 @@ public struct OWToolUse: Identifiable, Hashable, Sendable {
         self.action = action; self.query = query; self.results = results; self.sources = sources
         self.callID = callID
     }
+
+    /// Cards for a reply that carries only the server's citations. A linked one
+    /// is a page a search read; one without a link is a workspace tool the
+    /// server ran (`tool_ids`), named `<tool id>/<function>` — it showed as
+    /// "Busca na web" with a magnifying glass, as if the model had searched.
+    /// One card per tool that ran, then one search card with every page.
+    public static func cards(fromCitations citations: [OWWebSource]) -> [OWToolUse] {
+        var tools: [OWToolUse] = []
+        var seen = Set<String>()
+        var pages: [OWSource] = []
+        for c in citations {
+            if let url = c.url, !url.isEmpty {
+                pages.append(OWSource(title: c.name, url: url))
+            } else if seen.insert(c.name).inserted {
+                tools.append(OWToolUse(action: "tool", query: c.name, results: "", sources: []))
+            }
+        }
+        if !pages.isEmpty { tools.append(OWToolUse(action: "web_search", query: "", results: "", sources: pages)) }
+        return tools
+    }
 }
 
 /// One `statusHistory` entry as Open WebUI stores it on a message. A tool-calling
@@ -364,6 +384,15 @@ struct OWStatusEntry: Codable {
     var queries: [String]?
     /// `sources_retrieved` carries only how many documents came back.
     var count: Int?
+    /// A `web_search` entry lists the pages it read here — the entry has no
+    /// `sources` of its own; the titles and text are in the message's `sources`.
+    var urls: [String]?
+
+    /// The pages an entry names: its own sources, else its `urls`.
+    var pages: [OWSource] {
+        if let s = sources, !s.isEmpty { return s }
+        return (urls ?? []).filter { !$0.isEmpty }.map { OWSource(title: URL(string: $0)?.host ?? $0, url: $0) }
+    }
 
     /// Something a user could audit — as opposed to a progress ping.
     var hasPayload: Bool {
@@ -378,6 +407,10 @@ struct OWNativeSource: Decodable {
     struct Ref: Decodable { var name: String?; var id: String? }
     var source: Ref?
     var document: [String]?
+    /// Set on what a workspace tool (`tool_ids`) returned; its name is
+    /// `<tool id>/<function>`.
+    var toolResult: Bool?
+    enum CodingKeys: String, CodingKey { case source, document, toolResult = "tool_result" }
 }
 
 /// A chat message. Open WebUI stores `content` as a plain string for text and as
@@ -528,11 +561,23 @@ public struct OWMessage: Codable, Identifiable, Hashable, Sendable {
             if action == "sources_retrieved" { continue }
             guard e.hasPayload else { continue }
             tools.append(OWToolUse(action: action, query: e.query ?? "",
-                                   results: e.results ?? "", sources: e.sources ?? []))
+                                   results: e.results ?? "", sources: e.pages))
         }
         // Stock Open WebUI (native web search / RAG, no pipe) exposes the same audit
         // data in `sources`; synthesize a card from it when no rich entry was present.
-        if tools.isEmpty, let native = try? c.decode([OWNativeSource].self, forKey: .sources), !native.isEmpty {
+        let native = (try? c.decode([OWNativeSource].self, forKey: .sources)) ?? []
+        if !tools.isEmpty, !native.isEmpty,
+           let i = tools.firstIndex(where: { $0.action == "web_search" }) {
+            // The search entry names the query and the URLs; the pages read —
+            // titled, with the text the model got — are in `sources`. The card
+            // was built from the entry alone and opened empty (UX review, 2026-12-08).
+            let pages = OWMessage.toolUse(fromNative: native)
+            if pages.action == "web_search" {
+                tools[i].sources = pages.sources
+                if tools[i].results.isEmpty { tools[i].results = pages.results }
+            }
+        }
+        if tools.isEmpty, !native.isEmpty {
             tools = [OWMessage.toolUse(fromNative: native)]
         }
         // Name the search after what was searched for. Without this the queries
@@ -574,6 +619,12 @@ public struct OWMessage: Codable, Identifiable, Hashable, Sendable {
         }
         // A web result always carries an http URL; retrieved files never do.
         let fromWeb = !srcs.isEmpty
+        // What a workspace tool returned came back as "arquivo" once the chat
+        // was read again from the server (and as "Busca na web" while it streamed).
+        if !fromWeb, !sources.isEmpty, sources.allSatisfy({ $0.toolResult == true }) {
+            return OWToolUse(action: "tool", query: names.joined(separator: ", "),
+                             results: String(docs.joined(separator: "\n\n---\n\n").prefix(4000)), sources: [])
+        }
         return OWToolUse(action: fromWeb ? "web_search" : "files",
                          query: fromWeb ? "" : names.joined(separator: ", "),
                          results: String(docs.joined(separator: "\n\n---\n\n").prefix(4000)), sources: srcs)

@@ -32,10 +32,15 @@ struct DiagnosticsView: View {
             .listRowBackground(theme.panel)
 
             Section {
+                // Without the per-app figure (simulator, Mac) the physical one
+                // stood alone on the right edge; it starts the row instead.
                 HStack {
-                    Text(L("Disponível para o app: %@", MemoryBudget.human(available)))
-                    Spacer()
+                    if let available {
+                        Text(L("Disponível para o app: %@", MemoryBudget.human(available)))
+                        Spacer()
+                    }
                     Text(L("Física: %@", MemoryBudget.human(MemoryBudget.physicalBytes)))
+                    if available == nil { Spacer() }
                 }
                 .font(.ody(.body)).foregroundStyle(theme.fg)
                 #if os(macOS)

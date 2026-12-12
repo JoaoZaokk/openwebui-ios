@@ -9,6 +9,10 @@ final class AppState: ObservableObject {
     @Published var phase: Phase = .launching
     @Published var serverConfig: ServerConfig
     @Published var user: OWUser?
+    /// A conversation another screen asks for — "Usar no chat" on a note, a
+    /// model, a knowledge base or a prompt in the Workspace (UX review,
+    /// 2026-12-08). The tab view switches to Conversas and the list opens it.
+    @Published var chatRequest: ChatRequest?
     @Published var models: [OWModel] = []
 
     // Login flow

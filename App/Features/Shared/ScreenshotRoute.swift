@@ -43,6 +43,14 @@ enum ScreenshotRoute {
     /// stub's token outlived the run: the next plain launch sat signed in to
     /// the real server with it — tab bar up, no models, nothing could be sent.
     static func keychain() -> OWKeychainStore? {
+        // `-screenshotSignedOut YES`: the login screen, from a Keychain entry of
+        // its own emptied at every launch — never the real session, which a
+        // plain launch without a token used to open straight into.
+        if string("screenshotSignedOut") != nil {
+            let k = OWKeychainStore(service: "com.example.openwebui.screenshots.signedout")
+            k.clear()
+            return k
+        }
         guard let t = string("screenshotToken") else { return nil }
         let k = OWKeychainStore(service: "com.example.openwebui.screenshots")
         k.save(token: t)

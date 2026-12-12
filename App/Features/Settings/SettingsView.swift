@@ -11,6 +11,7 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var showServer = false
     @State private var showBugReport = false
+    @State private var confirmingSignOut = false
     @AppStorage(ChatViewModel.followUpsKey) private var followUps = true
     @AppStorage(OWPersonalContext.memorySettingKey) private var useMemory = true
     @AppStorage(OWPersonalContext.notesSettingKey) private var useNotes = true
@@ -21,7 +22,9 @@ struct SettingsView: View {
                 theme.bg.ignoresSafeArea()
                 if theme.backdrop { ThemeBackdrop(theme: theme) }
                 List {
-                    section("IDIOMA") {
+                    // Four groups instead of seven one-row sections (UX review,
+                    // 2026-12-08): Geral, Conversa e voz, Conta e servidor, Suporte.
+                    section("GERAL") {
                         NavigationLink {
                             LanguagePickerView()
                         } label: {
@@ -32,8 +35,9 @@ struct SettingsView: View {
                                     // `current`, not a fresh `deviceLanguage()`: in automatic mode the row has
                                     // to name the language actually in effect, which is the one resolved at
                                     // launch — the two disagree the moment the device language changes.
+                                    // No 🌐 here: the row's icon is already the globe.
                                     Text(verbatim: lang.isAutomatic
-                                         ? "🌐 \(lang.current.endonym)"
+                                         ? L("Automático (%@)", lang.current.endonym)
                                          : "\(lang.current.flag) \(lang.current.endonym)")
                                         .font(.ody(.subheadline))
                                         .foregroundStyle(theme.secondaryText).lineLimit(1)
@@ -41,9 +45,6 @@ struct SettingsView: View {
                             } icon: { Image(systemName: "globe").foregroundStyle(theme.accent) }
                         }
                         .listRowBackground(theme.panel)
-                    }
-
-                    section("APARÊNCIA") {
                         NavigationLink {
                             ThemePickerView(inSheet: false).environmentObject(themes)
                         } label: {
@@ -54,9 +55,6 @@ struct SettingsView: View {
                         ChatWallpaperRow()
                         ReplyStylePicker()
                             .listRowBackground(theme.panel)
-                    }
-
-                    section("MODELOS") {
                         NavigationLink {
                             ModelNamesView(models: app.models)
                         } label: {
@@ -66,7 +64,7 @@ struct SettingsView: View {
                         .listRowBackground(theme.panel)
                     }
 
-                    section("CONVERSA") {
+                    section("CONVERSA E VOZ") {
                         Toggle(isOn: $followUps) {
                             Label { Text("Sugestões de continuação").font(.ody(.body)).foregroundStyle(theme.fg) }
                             icon: { Image(systemName: "arrow.turn.down.right").foregroundStyle(theme.accent) }
@@ -95,6 +93,13 @@ struct SettingsView: View {
                             .accessibilityIdentifier("settings.notes")
                             .listRowBackground(theme.panel)
                         }
+                        NavigationLink {
+                            VoiceSettingsView()
+                        } label: {
+                            Label { Text("Voz e modelos").font(.ody(.body)).foregroundStyle(theme.fg) }
+                            icon: { Image(systemName: "waveform").foregroundStyle(theme.accent) }
+                        }
+                        .listRowBackground(theme.panel)
                     } footer: {
                         if app.memoryAvailable || app.notesAvailable {
                             Text("O modelo pode usar o que você guardou no servidor (memória e notas) para responder, como na versão web. Desligue para conversar sem isso.")
@@ -107,17 +112,43 @@ struct SettingsView: View {
                     AppLockSettingsSection()
                     #endif
 
-                    section("VOZ") {
-                        NavigationLink {
-                            VoiceSettingsView()
-                        } label: {
-                            Label { Text("Voz e modelos").font(.ody(.body)).foregroundStyle(theme.fg) }
-                            icon: { Image(systemName: "waveform").foregroundStyle(theme.accent) }
+                    section("CONTA E SERVIDOR") {
+                        if let u = app.user {
+                            labeled("Usuário", u.name ?? u.email ?? "—").listRowBackground(theme.panel)
+                            if let email = u.email { labeled("E-mail", email).listRowBackground(theme.panel) }
                         }
+                        // A chevron: it opens the server sheet, and without one the
+                        // row read as a plain value.
+                        Button { showServer = true } label: {
+                            HStack {
+                                labeled("Endereço", app.serverConfig.displayHost)
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(theme.secondaryText.opacity(0.7))
+                                    .accessibilityHidden(true)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("settings.server")
                         .listRowBackground(theme.panel)
+                        // Asked first, icon and text in red: one tap signed out at
+                        // once, under a blue icon (UX review, 2026-12-08).
+                        Button(role: .destructive) { confirmingSignOut = true } label: {
+                            Label("Sair", systemImage: "rectangle.portrait.and.arrow.right")
+                                .font(.ody(.body))
+                                .foregroundStyle(.red)
+                        }
+                        .tint(.red)
+                        .listRowBackground(theme.panel)
+                        .accessibilityIdentifier("settings.signOut")
+                        .confirmationDialog("Sair da conta?", isPresented: $confirmingSignOut, titleVisibility: .visible) {
+                            Button("Sair", role: .destructive) { Task { await app.logout(); dismiss() } }
+                            Button("Cancelar", role: .cancel) {}
+                        }
                     }
 
-                    section("DIAGNÓSTICO") {
+                    section("SUPORTE") {
                         NavigationLink {
                             DiagnosticsView()
                         } label: {
@@ -125,34 +156,13 @@ struct SettingsView: View {
                             icon: { Image(systemName: "waveform.path.ecg").foregroundStyle(theme.accent) }
                         }
                         .listRowBackground(theme.panel)
-                    }
-
-                    section("CONTA") {
-                        if let u = app.user {
-                            labeled("Usuário", u.name ?? u.email ?? "—").listRowBackground(theme.panel)
-                            if let email = u.email { labeled("Email", email).listRowBackground(theme.panel) }
-                        }
-                        labeled("Versão", Self.versionString).listRowBackground(theme.panel)
                         Button { showBugReport = true } label: {
-                            Label("Reportar bug", systemImage: "ladybug")
-                                .font(.ody(.body))
+                            Label { Text("Reportar bug").font(.ody(.body)).foregroundStyle(theme.fg) }
+                            icon: { Image(systemName: "ladybug").foregroundStyle(theme.accent) }
                         }
                         .listRowBackground(theme.panel)
                         .sheet(isPresented: $showBugReport) { BugReportSheet() }
-                        Button(role: .destructive) {
-                            Task { await app.logout(); dismiss() }
-                        } label: {
-                            Label("Sair", systemImage: "rectangle.portrait.and.arrow.right")
-                                .font(.ody(.body))
-                        }
-                        .listRowBackground(theme.panel)
-                    }
-
-                    section("SERVIDOR") {
-                        Button { showServer = true } label: {
-                            labeled("Endereço", app.serverConfig.displayHost)
-                        }
-                        .listRowBackground(theme.panel)
+                        labeled("Versão", Self.versionString).listRowBackground(theme.panel)
                     }
                 }
                 .scrollContentBackground(.hidden)
@@ -217,6 +227,29 @@ struct ServerSheet: View {
     @State private var text = ""
     /// "I understand the risk" for the address in the field, when it needs one.
     @State private var acceptsCleartext = false
+    @State private var probe: Probe = .idle
+    enum Probe: Equatable { case idle, running, ok(String), failed(String) }
+
+    /// Asks the typed address for its public `/api/config` with a client of its
+    /// own — no token, nothing saved — so the answer is about that server alone.
+    private func testConnection() async {
+        guard let url = typedURL else { return }
+        probe = .running
+        let tokens = OWKeychainStore(service: "server.probe")
+        tokens.clear()
+        let client = OpenWebUIClient(config: OWConfig(baseURL: url,
+                                                      allowsCleartext: cleartext.needsConsent && acceptsCleartext),
+                                     tokens: tokens)
+        do {
+            let cfg = try await client.serverConfig()
+            let name = cfg.name ?? "Open WebUI"
+            probe = .ok(cfg.version.map { L("Conectado: %@ %@", name, $0) } ?? L("Conectado: %@", name))
+        } catch is CancellationError {
+            probe = .idle
+        } catch {
+            probe = .failed(OWFailure.msg(error))
+        }
+    }
 
     private var typedURL: URL? { ServerConfig.normalize(text) }
     private var cleartext: OWConfig.Cleartext { typedURL.map(OWConfig.cleartext) ?? .none }
@@ -242,9 +275,35 @@ struct ServerSheet: View {
                         Text("ENDEREÇO DO SERVIDOR OPEN WEBUI")
                             .font(.ody(size: 11)).foregroundStyle(theme.secondaryText)
                     } footer: {
-                        Text("Ex.: http://localhost:3000  ou  https://meu-servidor.com\nSe você não digitar http(s)://, assumimos https.")
+                        // Verbatim: as a localized key the two examples were turned
+                        // into blue links that opened Safari (UX review, 2026-12-08).
+                        Text(verbatim: L("Ex.: http://localhost:3000  ou  https://meu-servidor.com\nSe você não digitar http(s)://, assumimos https."))
                             .font(.ody(size: 10)).foregroundStyle(theme.secondaryText)
                             .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Section {
+                        Button { Task { await testConnection() } } label: {
+                            HStack {
+                                Label("Testar conexão", systemImage: "antenna.radiowaves.left.and.right")
+                                    .font(.ody(.body))
+                                Spacer()
+                                if probe == .running { ProgressView().controlSize(.small) }
+                            }
+                        }
+                        .disabled(typedURL == nil || probe == .running)
+                        .accessibilityIdentifier("server.test")
+                        .listRowBackground(theme.panel)
+                        if case .ok(let what) = probe {
+                            Label { Text(verbatim: what) } icon: { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green) }
+                                .font(.ody(.subheadline)).foregroundStyle(theme.fg)
+                                .accessibilityIdentifier("server.test.ok")
+                                .listRowBackground(theme.panel)
+                        } else if case .failed(let why) = probe {
+                            Label { Text(verbatim: why) } icon: { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red) }
+                                .font(.ody(.subheadline)).foregroundStyle(theme.fg)
+                                .accessibilityIdentifier("server.test.failed")
+                                .listRowBackground(theme.panel)
+                        }
                     }
                     if cleartext.needsConsent {
                         Section {
@@ -299,6 +358,7 @@ struct ServerSheet: View {
         // A switch answered for one address does not carry over to the next one typed.
         .onChange(of: text) { _, _ in
             acceptsCleartext = typedURL.map(ServerConfig.hasCleartextConsent) ?? false
+            probe = .idle
         }
         #if os(macOS)
         // The iOS-shaped sheet comes up cramped on the Mac — give it a comfortable

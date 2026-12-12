@@ -27,7 +27,7 @@ final class ServerReachabilityUITests: XCTestCase {
 
     func testHTTPToANamedServerAsksFirstAndThenWorks() throws {
         let (app, url) = try launch()
-        let server = app.staticTexts["login.server"]
+        let server = app.buttons["login.server"]
         XCTAssertTrue(server.waitForExistence(timeout: 60), "no login screen")
         // Typed with an unreachable placeholder the failure is shown, not hidden.
         XCTAssertTrue(app.staticTexts["login.serverProbeError"].waitForExistence(timeout: 30),

@@ -125,8 +125,7 @@ final class WalkthroughUITests: XCTestCase {
     }
 
     private func converse(_ app: XCUIApplication, _ text: String) -> XCUIElementQuery {
-        showTab(app, 0, until: app.buttons["chats.newMenu"])
-        open(app, menu: "chats.newMenu", item: "chats.new")
+        showTab(app, 0, until: app.buttons["chats.new"])
         app.buttons["chats.new"].tap()
         let field = app.descendants(matching: .any)["composer.field"]
         XCTAssertTrue(field.waitForExistence(timeout: 20))
@@ -134,7 +133,8 @@ final class WalkthroughUITests: XCTestCase {
         field.typeText(text)
         app.buttons["composer.send"].tap()
         let speak = app.buttons.matching(identifier: "message.speak")
-        let settled = NSPredicate { _, _ in speak.count >= 2 && app.buttons["composer.send"].exists }
+        // The reply's 🔊 only: a sent message has 🔊 in its long-press menu (2026-12-08).
+        let settled = NSPredicate { _, _ in speak.count >= 1 && app.buttons["composer.send"].exists }
         expectation(for: settled, evaluatedWith: NSObject())
         waitForExpectations(timeout: 180)
         return speak
@@ -160,8 +160,7 @@ final class WalkthroughUITests: XCTestCase {
         let app = launch()
         signIn(app, f)
 
-        showTab(app, 0, until: app.buttons["chats.newMenu"])
-        open(app, menu: "chats.newMenu", item: "chats.new")
+        showTab(app, 0, until: app.buttons["chats.new"])
         app.buttons["chats.new"].tap()
 
         // The terminal chip shows only on a server that has one.
@@ -172,7 +171,7 @@ final class WalkthroughUITests: XCTestCase {
         XCTAssertTrue(box.waitForExistence(timeout: 10))
         box.tap()
         snap(app, "terminal-escolhido")
-        app.buttons["Pronto"].firstMatch.tap()
+        app.buttons["OK"].firstMatch.tap()
 
         let field = app.descendants(matching: .any)["composer.field"]
         XCTAssertTrue(field.waitForExistence(timeout: 10))
@@ -209,7 +208,7 @@ final class WalkthroughUITests: XCTestCase {
         let written = app.buttons["terminal.file.ola-ios.txt"]
         XCTAssertTrue(written.waitForExistence(timeout: 30), "ola-ios.txt not in the terminal's files")
         snap(app, "arquivos")
-        app.buttons["Pronto"].firstMatch.tap()
+        app.buttons["OK"].firstMatch.tap()
 
         // Shell: type a command that leaves a trace, then look for it in Files.
         XCTAssertTrue(chip.waitForExistence(timeout: 10))
@@ -241,7 +240,7 @@ final class WalkthroughUITests: XCTestCase {
         let app = launch(["-voice.tts.engine", "server"])
         signIn(app, f)
         let speak = converse(app, "Diga apenas: teste de voz.")
-        speak.element(boundBy: 1).tap()
+        speak.element(boundBy: 0).tap()
         let reason = app.staticTexts.containing(NSPredicate(format: "label CONTAINS[c] %@", "motor de voz")).firstMatch
         XCTAssertTrue(reason.waitForExistence(timeout: 30), "no reason on screen for the silent server voice")
         XCTAssertTrue(app.buttons["Parar leitura"].waitForExistence(timeout: 10), "the device voice did not take over")
@@ -288,7 +287,7 @@ final class WalkthroughUITests: XCTestCase {
         let tab = app.tabBars.firstMatch.buttons["Voz"]
         XCTAssertTrue(tab.waitForExistence(timeout: 10))
         tab.tap()
-        let start = app.buttons["Iniciar conversa"]
+        let start = app.buttons["Iniciar conversa por voz"]
         XCTAssertTrue(start.waitForExistence(timeout: 10))
         start.tap()
 
@@ -320,7 +319,7 @@ final class WalkthroughUITests: XCTestCase {
         snap(app, "voz-globo-desligado")
         defer { if globe.exists && !globe.isSelected { globe.tap() } }
 
-        let start = app.buttons["Iniciar conversa"]
+        let start = app.buttons["Iniciar conversa por voz"]
         XCTAssertTrue(start.waitForExistence(timeout: 10))
         start.tap()
         let running = NSPredicate { _, _ in !start.exists }
@@ -331,6 +330,98 @@ final class WalkthroughUITests: XCTestCase {
         XCTAssertFalse(app.descendants(matching: .any)["voice.sources"].exists,
                        "with the globe off the reply still searched the web")
         XCTAssertGreaterThan(app.staticTexts.count, 1, "no reply")
+    }
+
+    /// The server's test tool (`teste_app_ios`, shared with the fixture account)
+    /// answers with a word the model cannot know any other way.
+    private static let toolName = "Teste App iOS"
+    private static let secretWord = "abacaxi-roxo-42"
+    private static let askSecret = "Use a ferramenta e me diga só a palavra secreta."
+
+    /// Report on 1.16 (30): the model in a call could be given no tools. The call
+    /// screen's 🔧 lists the workspace tools, a pick lights it, and a call with
+    /// the server's test tool armed answers with the word only that tool knows.
+    /// Leaves nothing armed for the other tests.
+    func testTheCallScreenToolsMenuArmsAWorkspaceTool() throws {
+        let f = try fixture()
+        let app = launch(["-voiceSay", Self.askSecret, "-voice.bargein.enabled", "NO"])
+        signIn(app, f)
+        let tab = app.tabBars.firstMatch.buttons["Voz"]
+        XCTAssertTrue(tab.waitForExistence(timeout: 10))
+        tab.tap()
+        let tools = app.buttons["voice.tools"]
+        guard tools.waitForExistence(timeout: 15) else {
+            snap(app, "voz-sem-ferramentas")
+            throw XCTSkip("the server lists no workspace tools for this account — the menu is hidden by design")
+        }
+        // A toggle in the menu: a button or a switch, depending on the system.
+        let item = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label == %@", Self.toolName)).firstMatch
+        func toggleTool() {
+            tools.tap()
+            XCTAssertTrue(item.waitForExistence(timeout: 5), "the tools menu does not list \(Self.toolName)")
+            snap(app, "voz-menu-ferramentas")
+            item.tap()
+            // The menu stays open between picks; a tap in the middle closes it.
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)).tap()
+        }
+        if tools.isSelected { toggleTool() }   // start from nothing armed
+        XCTAssertFalse(tools.isSelected)
+        toggleTool()
+        XCTAssertTrue(tools.isSelected, "the 🔧 is not lit with a tool armed")
+        snap(app, "voz-ferramenta-armada")
+        defer { if tools.exists, tools.isSelected { toggleTool() } }
+
+        let start = app.buttons["Iniciar conversa por voz"]
+        XCTAssertTrue(start.waitForExistence(timeout: 10))
+        start.tap()
+        let running = NSPredicate { _, _ in !start.exists }
+        expectation(for: running, evaluatedWith: NSObject())
+        waitForExpectations(timeout: 20)
+        XCTAssertTrue(start.waitForExistence(timeout: 240), "the scripted session did not end")
+        snap(app, "voz-resposta-com-ferramenta")
+        let answer = app.staticTexts.containing(NSPredicate(format: "label CONTAINS[c] %@", Self.secretWord))
+        XCTAssertGreaterThan(answer.count, 0, "the reply in the call does not carry the tool's word")
+        // The citation of a tool is not a web search: 🔧, not the globe.
+        XCTAssertTrue(app.descendants(matching: .any)["voice.toolSources"].exists, "the tool's citation is not shown as a tool")
+        XCTAssertFalse(app.descendants(matching: .any)["voice.sources"].exists, "the tool's citation is shown as a web search")
+    }
+
+    /// The same tool from the chat: Ferramentas, pick it, ask — the reply carries
+    /// the word only the tool knows.
+    func testTheChatUsesAWorkspaceToolPickedInFerramentas() throws {
+        let f = try fixture()
+        let app = launch()
+        signIn(app, f)
+        showTab(app, 0, until: app.buttons["chats.new"])
+        app.buttons["chats.new"].tap()
+        let chip = app.buttons["composer.tools"]
+        XCTAssertTrue(chip.waitForExistence(timeout: 20), "no Ferramentas chip")
+        chip.tap()
+        let row = app.staticTexts[Self.toolName]
+        guard row.waitForExistence(timeout: 15) else {
+            snap(app, "chat-sem-ferramentas")
+            throw XCTSkip("the server lists no \(Self.toolName) for this account")
+        }
+        row.tap()
+        snap(app, "chat-ferramenta-marcada")
+        app.buttons["OK"].tap()
+        XCTAssertTrue(chip.waitForExistence(timeout: 5))
+        XCTAssertTrue(chip.isSelected, "the Ferramentas chip is not lit")
+        let field = app.descendants(matching: .any)["composer.field"]
+        field.tap()
+        field.typeText(Self.askSecret)
+        app.buttons["composer.send"].tap()
+        let answer = app.staticTexts.containing(NSPredicate(format: "label CONTAINS[c] %@", Self.secretWord))
+        // Settled: the word can show first in the reasoning while it streams.
+        let got = NSPredicate { _, _ in answer.count > 0 && app.buttons["composer.send"].exists }
+        expectation(for: got, evaluatedWith: NSObject())
+        waitForExpectations(timeout: 180)
+        snap(app, "chat-resposta-com-ferramenta")
+        // The card says which tool ran — it read "Busca na web" (2026-12-07).
+        let card = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "teste_app_ios/"))
+        XCTAssertGreaterThan(card.count, 0, "the reply's card does not name the tool")
+        XCTAssertFalse(app.staticTexts["Busca na web"].exists, "the tool ran but the card says web search")
     }
 
     func testSignInEveryTabAndListenToBothSidesOfAConversation() throws {
@@ -356,6 +447,8 @@ final class WalkthroughUITests: XCTestCase {
             sleep(2)
             snap(app, "ajustes")
             for entry in ["Nomes dos modelos", "Diagnóstico"] {
+                // Diagnóstico sits in SUPORTE, the last group, below the fold.
+                if entry == "Diagnóstico" && !app.buttons[entry].exists { app.swipeUp() }
                 let row = app.buttons[entry].exists ? app.buttons[entry] : app.staticTexts[entry]
                 if row.waitForExistence(timeout: 5) {
                     row.tap(); sleep(2)
@@ -363,14 +456,15 @@ final class WalkthroughUITests: XCTestCase {
                     app.navigationBars.buttons.element(boundBy: 0).tap(); sleep(1)
                 }
             }
-            // Close the settings sheet.
-            app.swipeDown(velocity: .fast)
+            // Close the settings sheet with its OK: after scrolling down to
+            // Diagnóstico a swipe only scrolls the list back up.
+            let ok = app.navigationBars.buttons["OK"]
+            if ok.waitForExistence(timeout: 3) { ok.tap() } else { app.swipeDown(velocity: .fast) }
             sleep(1)
             if app.buttons["Ajustes"].exists == false { app.swipeDown(velocity: .fast) }
         }
 
         // A new conversation.
-        open(app, menu: "chats.newMenu", item: "chats.new")
         app.buttons["chats.new"].tap()
 
         let model = app.buttons["chat.modelMenu"]
@@ -378,8 +472,15 @@ final class WalkthroughUITests: XCTestCase {
         model.tap()
         sleep(1)
         snap(app, "menu-modelos")
-        // Close the menu without picking anything.
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.08)).tap()
+        // Close the menu without picking anything: below it, in the empty chat.
+        // The top of the screen is inside the menu since the title became a
+        // 44 pt control (2026-12-08), and a tap there left it open.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65)).tap()
+        // The open menu lists the current model as a button of its own.
+        let item = app.buttons[(model.value as? String) ?? ""]
+        let closed = NSPredicate(format: "exists == false")
+        expectation(for: closed, evaluatedWith: item)
+        waitForExpectations(timeout: 5)
 
         let field = app.descendants(matching: .any)["composer.field"]
         XCTAssertTrue(field.waitForExistence(timeout: 10))
@@ -387,22 +488,60 @@ final class WalkthroughUITests: XCTestCase {
         field.typeText("Responda só com uma frase curta: olá, tudo certo.")
         app.buttons["composer.send"].tap()
 
-        // Both 🔊 exist once the reply has settled: the sent one, and the reply's.
         let speak = app.buttons.matching(identifier: "message.speak")
-        let settled = NSPredicate { _, _ in speak.count >= 2 && app.buttons["composer.send"].exists }
+        // The reply's 🔊 only: a sent message has 🔊 in its long-press menu (2026-12-08).
+        let settled = NSPredicate { _, _ in speak.count >= 1 && app.buttons["composer.send"].exists }
         expectation(for: settled, evaluatedWith: NSObject())
         waitForExpectations(timeout: 180)
+        // The follow-ups (and the server's title) land a few seconds after the
+        // reply and push the list down: until they are in, a frame read or a tap
+        // hits where the 🔊 was (2026-12-12, failed twice that way). A server
+        // without follow-ups just costs the wait.
+        _ = app.staticTexts["Continuar a conversa"].waitForExistence(timeout: 30)
         snap(app, "conversa-respondida")
 
-        // The reply.
-        speak.element(boundBy: 1).tap()
+        // The reply's 🔊 is under the reply, in the row with ↻ — not in the
+        // header next to the model's name, where it was not found (1.16 report).
+        // Read once the list has stopped moving: mid-scroll the two frames were
+        // read 116 pt apart.
+        waitUntilStill(speak.element(boundBy: 0))
+        let regenerate = app.buttons["message.regenerate"]
+        XCTAssertTrue(regenerate.exists, "no regenerate under the reply")
+        // Off screen both frames are zero and the comparison below would pass.
+        XCTAssertTrue(speak.element(boundBy: 0).isHittable && regenerate.isHittable,
+                      "the reply's row is not on screen")
+        XCTAssertEqual(speak.element(boundBy: 0).frame.midY, regenerate.frame.midY, accuracy: 4,
+                       "the reply's 🔊 is not in the row under the reply")
+        XCTAssertTrue(app.buttons["message.copy"].exists, "no Copiar under the reply")
+
+        // The reply. The title and the follow-ups arrive after the reply has
+        // settled and scroll the list: a tap fired then lands where the 🔊 was.
+        waitUntilStill(speak.element(boundBy: 0))
+        speak.element(boundBy: 0).tap()
         XCTAssertTrue(listening(app), "the reply's 🔊 produced neither audio nor a reason")
         snap(app, "ouvindo-resposta")
-        speak.element(boundBy: 1).tap()   // stop
+        speak.element(boundBy: 0).tap()   // stop
 
-        // The message that was sent.
-        speak.element(boundBy: 0).tap()
-        XCTAssertTrue(listening(app), "the sent message's 🔊 produced neither audio nor a reason")
+        // The message that was sent: Ler em voz alta, in its long-press menu.
+        // Until the server names the chat its title is the question too: the
+        // one below the navigation bar is the message.
+        let question = "Responda só com uma frase curta: olá, tudo certo."
+        let barBottom = app.navigationBars.firstMatch.frame.maxY
+        // Pressed by where it is, not by index: the server's title can arrive in
+        // between and renumber the two matches.
+        let frame = app.staticTexts.matching(NSPredicate(format: "label == %@", question))
+            .allElementsBoundByIndex.map(\.frame).first { $0.minY > barBottom }
+        XCTAssertNotNil(frame, "the sent message is not on screen")
+        if let frame {
+            app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: frame.midX, dy: frame.midY)).press(forDuration: 1.0)
+        }
+        // The menu's item, not the reply's 🔊, which has the same label.
+        let read = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@",
+                                                    "Ler em voz alta", "message.speak")).firstMatch
+        XCTAssertTrue(read.waitForExistence(timeout: 5), "no Ler em voz alta in the sent message's menu")
+        read.tap()
+        XCTAssertTrue(listening(app), "the sent message's Ler em voz alta produced neither audio nor a reason")
         snap(app, "ouvindo-enviada")
     }
 
@@ -697,10 +836,15 @@ final class WalkthroughUITests: XCTestCase {
         // Workspace, `OW_CONNECTION_MODEL` one the connection lists that was not.
         let env = ProcessInfo.processInfo.environment
         if let made = env["OW_WORKSPACE_MODEL"], let notMade = env["OW_CONNECTION_MODEL"] {
-            XCTAssertTrue(app.staticTexts[made].waitForExistence(timeout: 30), "the workspace model is not listed")
-            XCTAssertFalse(app.staticTexts[notMade].exists, "a connection model leaked into Workspace")
+            // A chat model's row is a button now (it opens a new chat), its name
+            // inside the button's label.
+            let row = { (name: String) in
+                app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
+            }
+            XCTAssertTrue(row(made).waitForExistence(timeout: 30), "the workspace model is not listed")
+            XCTAssertFalse(row(notMade).exists, "a connection model leaked into Workspace")
         } else {
-            XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'MODELOS'")).firstMatch
+            XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH[c] 'Modelos'")).firstMatch
                 .waitForExistence(timeout: 30))
         }
         snap(app, "workspace-so-os-seus")
@@ -720,7 +864,7 @@ final class WalkthroughUITests: XCTestCase {
         app.tabBars.firstMatch.buttons.element(boundBy: 0).tap()
 
         let name = "zz-ui-\(Int(Date().timeIntervalSince1970) % 100000)"
-        open(app, menu: "chats.newMenu", item: "chats.newFolder")
+        open(app, menu: "chats.moreMenu", item: "chats.newFolder")
         app.buttons["chats.newFolder"].tap()
         let alert = app.alerts.firstMatch
         XCTAssertTrue(alert.waitForExistence(timeout: 5))
@@ -863,11 +1007,27 @@ final class WalkthroughUITests: XCTestCase {
 
     /// True once a 🔊 turned into "stop reading" (it is playing), or a failure
     /// banner appeared saying why the chosen voice could not.
+    /// Waits until an element has kept the same frame for a second (at most 20 s).
+    private func waitUntilStill(_ e: XCUIElement) {
+        var last = e.frame
+        var still = 0
+        let deadline = Date().addingTimeInterval(20)
+        while Date() < deadline, still < 3 {
+            usleep(500_000)
+            let now = e.frame
+            still = now == last ? still + 1 : 0
+            last = now
+        }
+    }
+
     private func listening(_ app: XCUIApplication) -> Bool {
         let playing = app.buttons["Parar leitura"]
+        // Any message read aloud shows the bar above the composer (2026-12-08);
+        // a sent message has no 🔊 of its own on screen to turn into "Parar".
+        let bar = app.descendants(matching: .any)["chat.playback"]
         let deadline = Date().addingTimeInterval(45)
         while Date() < deadline {
-            if playing.exists { return true }
+            if playing.exists || bar.exists { return true }
             if app.staticTexts.containing(NSPredicate(format: "label CONTAINS[c] %@", "voz do aparelho")).count > 0 {
                 return true
             }

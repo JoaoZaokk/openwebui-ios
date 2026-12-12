@@ -70,7 +70,7 @@ struct BugReportSheet: View {
             .background(theme.bg)
             .navigationTitle(L("Relatório de bug"))
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Fechar") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("Cancelar") { dismiss() } }
             }
             #if os(iOS)
             .sheet(isPresented: $showMail) {

@@ -327,7 +327,7 @@ struct AppLockView: View {
                             .font(.ody(.headline))
                             .foregroundStyle(theme.onAccent)
                             .padding(.horizontal, 28).padding(.vertical, 14)
-                            .background(theme.accent, in: RoundedRectangle(cornerRadius: Radius.control))
+                            .background(theme.accentFill, in: RoundedRectangle(cornerRadius: Radius.control))
                     }
                     .buttonStyle(.plain)
                     .padding(.top, 8)
