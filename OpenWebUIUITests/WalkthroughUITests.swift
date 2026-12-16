@@ -243,6 +243,64 @@ final class WalkthroughUITests: XCTestCase {
         snap(app, "arquivos-depois-do-shell")
     }
 
+    /// The owner's own server with a real machine (Open WebUI 0.14 `/api/v1/machines/`,
+    /// an Open Terminal container, 2026-12-16) and a real model: pick the machine,
+    /// have the model run a command after the approval, read Files, type in the
+    /// shell and find what it wrote. `TEST_RUNNER_OW_MACHINE` is the machine's id.
+    func testTheOwnersMachineRunsACommandFilesAndShell() throws {
+        let f = try fixture()
+        let machine = try XCTUnwrap(ProcessInfo.processInfo.environment["OW_MACHINE"], "set TEST_RUNNER_OW_MACHINE")
+        let app = launch()
+        signIn(app, f)
+        let chip = app.buttons["composer.terminal"]
+        openNewChat(app, until: chip)
+        XCTAssertTrue(chip.waitForExistence(timeout: 30), "no terminal chip: the server's machine list did not arrive")
+        chip.tap()
+        let option = app.buttons["terminal.option.\(machine)"]
+        XCTAssertTrue(option.waitForExistence(timeout: 10), "the machine is not offered")
+        option.tap()
+        snap(app, "maquina-escolhida")
+        app.buttons["OK"].firstMatch.tap()
+
+        let field = app.descendants(matching: .any)["composer.field"]
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.tap()
+        field.typeText("Use o terminal: rode o comando uname -s e me diga a saída exata.")
+        app.buttons["composer.send"].tap()
+        let allow = app.buttons["terminal.allow"]
+        XCTAssertTrue(allow.waitForExistence(timeout: 120), "the model never asked to run the command")
+        snap(app, "confirmar-comando")
+        allow.tap()
+        // More approvals if the model takes more than one step.
+        for _ in 0..<3 where allow.waitForExistence(timeout: 15) { allow.tap() }
+        let answer = app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Linux'")).firstMatch
+        XCTAssertTrue(answer.waitForExistence(timeout: 180), "the reply never showed the command output")
+        snap(app, "resposta")
+
+        // Shell: type a command that leaves a trace, then look for it in Files.
+        let mark = "maquina-ok-\(Int(Date().timeIntervalSince1970))"
+        XCTAssertTrue(chip.waitForExistence(timeout: 10))
+        chip.tap()
+        let shell = app.buttons["terminal.shell"]
+        XCTAssertTrue(shell.waitForExistence(timeout: 10))
+        shell.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["terminal.shell.view"].waitForExistence(timeout: 20))
+        sleep(4)
+        app.typeText("echo ok > ~/\(mark).txt && ls ~\n")
+        sleep(3)
+        snap(app, "shell")
+        app.buttons["terminal.shell.close"].tap()
+
+        XCTAssertTrue(chip.waitForExistence(timeout: 10))
+        chip.tap()
+        let files = app.buttons["terminal.files"]
+        XCTAssertTrue(files.waitForExistence(timeout: 10))
+        files.tap()
+        XCTAssertTrue(app.buttons["terminal.file.\(mark).txt"].waitForExistence(timeout: 30),
+                      "what was typed in the shell did not run")
+        snap(app, "arquivos")
+    }
+
     /// The server this app talks to has no text-to-speech engine configured
     /// (`audio.tts.engine` is "" — /audio/speech answers 404). With the voice set
     /// to "Servidor", the 🔊 used to spin and fall silent with nothing on screen.
