@@ -4,7 +4,8 @@ import Foundation
 
 extension OpenWebUIClient {
 
-    /// POST /api/v1/tasks/follow_up/completions — asks the server for the
+    /// POST /api/v1/tasks/follow_up/completions (`/api/v1/system_model/…` from
+    /// 0.14.0, see `OWServerRoutes`) — asks the server for the
     /// questions to offer under the reply that ends `messages`.
     ///
     /// The twin of `generateTitle`: the server picks the task model and fills
@@ -16,9 +17,7 @@ extension OpenWebUIClient {
                                   chatID: String?) async throws -> [String] {
         let turn = messages.suffix(6).map { OWTaskBody.Message(role: $0.role, content: $0.text) }
         let body = OWTaskBody(model: model, messages: Array(turn), chat_id: chatID)
-        var req = try jsonRequest("/api/v1/tasks/follow_up/completions", method: "POST", body: body)
-        req.timeoutInterval = Self.taskTimeout
-        return Self.followUps(fromTaskResponse: try await send(req, long: true))
+        return Self.followUps(fromTaskResponse: try await sendTask("follow_up", body: body))
     }
 
     /// Keeps the questions on the reply's history node as `followUps`, where the

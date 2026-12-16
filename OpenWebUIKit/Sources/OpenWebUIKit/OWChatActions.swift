@@ -83,7 +83,8 @@ extension OpenWebUIClient {
 
     // MARK: - The server names the conversation
 
-    /// POST /api/v1/tasks/title/completions — asks the server to name a chat.
+    /// POST /api/v1/tasks/title/completions (`/api/v1/system_model/…` from 0.14.0,
+    /// see `OWServerRoutes`) — asks the server to name a chat.
     ///
     /// This is the web client's own call, and the point is that nothing here
     /// decides the words: the server picks the task model, fills the admin's
@@ -103,9 +104,7 @@ extension OpenWebUIClient {
                               chatID: String?) async throws -> String? {
         let turn = messages.suffix(2).map { OWTaskBody.Message(role: $0.role, content: $0.text) }
         let body = OWTaskBody(model: model, messages: Array(turn), chat_id: chatID)
-        var req = try jsonRequest("/api/v1/tasks/title/completions", method: "POST", body: body)
-        req.timeoutInterval = Self.taskTimeout
-        return Self.title(fromTaskResponse: try await send(req, long: true))
+        return Self.title(fromTaskResponse: try await sendTask("title", body: body))
     }
 
     /// The web client's parser (`src/lib/apis/index.ts`, `generateTitle`), pure so

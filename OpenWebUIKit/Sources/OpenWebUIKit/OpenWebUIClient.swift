@@ -135,6 +135,8 @@ public final class OpenWebUIClient: @unchecked Sendable {
     /// merge gate with that server's version — and on a 0.10 server a write
     /// that omits a node deletes the message.
     private var configGeneration = 0
+    /// Which side of Open WebUI's route renames this server is on (`OWServerRoutes`).
+    let routes = OWServerRoutes()
 
     public func updateConfig(_ config: OWConfig) {
         // Read before the origin branch below, which adopts the new URL itself.
@@ -167,6 +169,7 @@ public final class OpenWebUIClient: @unchecked Sendable {
             serverVersion = nil
             serverInfoFetched = false
             configGeneration &+= 1
+            routes.forget()
         }
         authLock.withLock { self.config = config }
     }
@@ -504,7 +507,8 @@ public final class OpenWebUIClient: @unchecked Sendable {
     static let serverUnauthorizedSentence = "401 Unauthorized"
 
     static func isTerminalKeyRefusal(path: String?, detail: String?) -> Bool {
-        guard let path, path.hasPrefix("/api/v1/terminals/"), path.count > "/api/v1/terminals/".count else { return false }
+        guard let path, OWServerRoutes.terminalPrefixes.contains(where: { path.hasPrefix($0 + "/") && path.count > $0.count + 1 })
+        else { return false }
         return detail?.trimmingCharacters(in: .whitespacesAndNewlines) == "Invalid API key"
     }
 

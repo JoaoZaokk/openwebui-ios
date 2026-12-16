@@ -27,7 +27,7 @@ public struct OWTerminalServer: Identifiable, Hashable, Sendable, Decodable {
         self.id = id; self.name = name; self.chatScope = chatScope
     }
 
-    enum CodingKeys: String, CodingKey { case id, name, contexts }
+    enum CodingKeys: String, CodingKey { case id, name, contexts, scope }
     struct Context: Decodable { var context_id: String? }
 
     public init(from decoder: Decoder) throws {
@@ -36,6 +36,12 @@ public struct OWTerminalServer: Identifiable, Hashable, Sendable, Decodable {
         let n = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? nil
         name = (n?.isEmpty == false ? n : nil) ?? id
         chatScope = .shared
+        // 0.13.5+ (`/api/v1/machines/`): the machine's template scope; "chat" is a
+        // workspace per saved chat, the old `contexts.chat.context_id = chat_id`.
+        if let scope = try? c.decodeIfPresent(String.self, forKey: .scope), scope == "chat" {
+            chatScope = .perChat
+            return
+        }
         guard let contexts = try? c.nestedContainer(keyedBy: AnyKey.self, forKey: .contexts),
               let chat = AnyKey(stringValue: "chat"), contexts.contains(chat) else { return }
         if let on = try? contexts.decode(Bool.self, forKey: chat), on == false {
@@ -126,7 +132,7 @@ public extension OpenWebUIClient {
     /// The terminals this user may use. Empty when the server has none, or has
     /// external tools turned off (`ENABLE_TOOL_SERVERS`).
     func terminalServers() async throws -> [OWTerminalServer] {
-        try decodeList(OWTerminalServer.self, try await send(request("/api/v1/terminals/")))
+        try await fetchTerminalServers()
     }
 
     /// One call to the terminal, through the server's proxy. `session` is the
@@ -147,7 +153,7 @@ public extension OpenWebUIClient {
     func terminalURLRequest(_ terminal: String, _ path: String, method: String = "GET",
                             query: [(String, String)] = [], session: String?) -> URLRequest {
         let trimmed = path.hasPrefix("/") ? String(path.dropFirst()) : path
-        var req = request("/api/v1/terminals/\(encPath(terminal))/\(trimmed)", method: method)
+        var req = request("\(routes.terminalPrefix)/\(encPath(terminal))/\(trimmed)", method: method)
         if !query.isEmpty, let url = req.url, var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) {
             comps.queryItems = query.map { URLQueryItem(name: $0.0, value: $0.1) }
             // `+` is a space to the server's query parser.
@@ -310,7 +316,7 @@ public extension OpenWebUIClient {
     /// The WebSocket of a shell, through the proxy. The token goes in the first
     /// message, not here (routers/terminals.py `_resolve_authenticated_connection`).
     func terminalShellSocketURL(_ terminal: String, id: String) -> URL? {
-        let url = config.url("/api/v1/terminals/\(encPath(terminal))/api/terminals/\(encPath(id))")
+        let url = config.url("\(routes.terminalPrefix)/\(encPath(terminal))/api/terminals/\(encPath(id))")
         guard var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
         comps.scheme = comps.scheme == "http" ? "ws" : "wss"
         return comps.url
