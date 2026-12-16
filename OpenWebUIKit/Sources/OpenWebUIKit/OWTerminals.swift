@@ -135,6 +135,14 @@ public extension OpenWebUIClient {
         try await fetchTerminalServers()
     }
 
+    /// The `X-Session-Id` for a chat the server has not saved yet. Open WebUI
+    /// 0.13.5+ reads a bare id there as a saved chat, looks it up, and answers 403
+    /// "Chat access denied" for a draft (measured on 0.14.0, 2026-12-16); `local:`
+    /// is its own prefix for a chat that is not saved (utils/chat_id.py). 0.13.x
+    /// passes the header to the terminal as an opaque working-directory key, so
+    /// the prefix changes nothing there.
+    static func unsavedTerminalSession(_ draftID: String) -> String { "local:" + draftID }
+
     /// One call to the terminal, through the server's proxy. `session` is the
     /// chat it belongs to (`X-Session-Id`): the terminal keeps a working
     /// directory per chat, and a per-chat terminal its files.

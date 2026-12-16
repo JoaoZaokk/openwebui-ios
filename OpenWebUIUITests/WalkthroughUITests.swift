@@ -124,10 +124,23 @@ final class WalkthroughUITests: XCTestCase {
         }
     }
 
-    private func converse(_ app: XCUIApplication, _ text: String) -> XCUIElementQuery {
+    /// Opens a new chat and waits for `marker` in it. iOS's "Salvar Senha?" can
+    /// land after `signIn` stopped waiting for it (a fresh simulator keychain,
+    /// 2026-12-16) and swallow the tap on Nova conversa, leaving the list there.
+    private func openNewChat(_ app: XCUIApplication, until marker: XCUIElement) {
         showTab(app, 0, until: app.buttons["chats.new"])
-        app.buttons["chats.new"].tap()
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        for _ in 0..<3 where !marker.exists {
+            let notNow = springboard.buttons["Agora Não"]
+            if notNow.waitForExistence(timeout: 2) { notNow.tap() }
+            if app.buttons["chats.new"].exists { app.buttons["chats.new"].tap() }
+            _ = marker.waitForExistence(timeout: 10)
+        }
+    }
+
+    private func converse(_ app: XCUIApplication, _ text: String) -> XCUIElementQuery {
         let field = app.descendants(matching: .any)["composer.field"]
+        openNewChat(app, until: field)
         XCTAssertTrue(field.waitForExistence(timeout: 20))
         field.tap()
         field.typeText(text)
@@ -160,11 +173,9 @@ final class WalkthroughUITests: XCTestCase {
         let app = launch()
         signIn(app, f)
 
-        showTab(app, 0, until: app.buttons["chats.new"])
-        app.buttons["chats.new"].tap()
-
         // The terminal chip shows only on a server that has one.
         let chip = app.buttons["composer.terminal"]
+        openNewChat(app, until: chip)
         XCTAssertTrue(chip.waitForExistence(timeout: 30), "no terminal chip: the server's terminal list did not arrive")
         chip.tap()
         let box = app.buttons["terminal.option.box"]

@@ -197,8 +197,9 @@ final class ChatViewModel: ObservableObject {
         return availableTerminals().first { $0.id == id }
     }
 
-    /// The chat the terminal files and working directory belong to.
-    var terminalSession: String { chatID ?? localDraftID }
+    /// The chat the terminal files and working directory belong to. A chat not
+    /// saved yet goes as a temporary one (`OpenWebUIClient.unsavedTerminalSession`).
+    var terminalSession: String { chatID ?? OpenWebUIClient.unsavedTerminalSession(localDraftID) }
 
     /// The admin can turn the terminal off for a model.
     var modelSupportsTerminal: Bool {

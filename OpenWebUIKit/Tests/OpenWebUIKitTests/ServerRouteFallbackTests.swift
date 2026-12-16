@@ -151,6 +151,16 @@ final class ServerRouteFallbackTests: XCTestCase {
         XCTAssertFalse(StubTransport.requested("/api/v1/machines"))
     }
 
+    /// 0.14.0 reads a bare `X-Session-Id` as a saved chat and refuses a draft's
+    /// id with 403 "Chat access denied"; `local:` is the server's own mark for an
+    /// unsaved chat (utils/chat_id.py `NON_SAVED_CHAT_ID_PREFIXES`).
+    func testADraftGoesToTheTerminalAsAnUnsavedChat() {
+        let id = OpenWebUIClient.unsavedTerminalSession("2B0C-draft")
+        XCTAssertEqual(id, "local:2B0C-draft")
+        let req = client().terminalURLRequest("box", "files/cwd", session: id)
+        XCTAssertEqual(req.value(forHTTPHeaderField: "X-Session-Id"), "local:2B0C-draft")
+    }
+
     func testTheTerminalKeyRefusalIsRecognizedOnBothPrefixes() {
         XCTAssertTrue(OpenWebUIClient.isTerminalKeyRefusal(path: "/api/v1/terminals/box/files/cwd", detail: "Invalid API key"))
         XCTAssertTrue(OpenWebUIClient.isTerminalKeyRefusal(path: "/api/v1/machines/box/files/cwd", detail: "Invalid API key"))
